@@ -50,11 +50,19 @@ def load() -> pd.DataFrame:
     if (PL / "tracks.parquet").exists():  # seulement les morceaux de la playlist en cours
         keep = set(pd.read_parquet(PL / "tracks.parquet")["file"])
         df = df[df["file"].isin(keep)]
+        if len(df) < len(keep):
+            msg = f"{len(keep) - len(df)} morceaux de la playlist sur {len(keep)} ne sont pas analysés"
+            if len(df) < 10:
+                raise SystemExit(msg + " : lance d'abord `sco-mix analyze` (avec le même -p).")
+            print("attention :", msg, "— ils seront absents de la carte (sco-mix analyze)")
     if (DATA / "clap.npz").exists():  # CLAP est optionnel (sco-mix analyze --clap)
         z = np.load(DATA / "clap.npz", allow_pickle=True)
-        clap = pd.DataFrame({"file": z["files"], "clap": list(z["emb"])})
-        tags = pd.read_parquet(DATA / "clap_tags.parquet")
-        df = df.merge(clap, on="file").merge(tags, on="file")
+        if set(df["file"]) <= set(z["files"]):   # seulement s'il couvre toute la playlist
+            clap = pd.DataFrame({"file": z["files"], "clap": list(z["emb"])})
+            tags = pd.read_parquet(DATA / "clap_tags.parquet")
+            df = df.merge(clap, on="file").merge(tags, on="file")
+        else:
+            print("CLAP ignoré : pas calculé pour toute la playlist (sco-mix analyze --clap)")
     if (DATA / "effnet.npz").exists():
         z = np.load(DATA / "effnet.npz", allow_pickle=True)
         eff = pd.DataFrame({"file": z["files"], "effnet": list(z["emb"])})
