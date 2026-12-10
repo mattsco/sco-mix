@@ -6,7 +6,7 @@ alors deux morceaux voisins sur la carte. Aux croisements, la branche est tirée
 
 Installation (add-on local) :
 
-1. `sco-mix push --addon` copie ce dossier dans `/addons/sco_mix_follower` et la table de routes dans
+1. `sco-mix push --addon` copie ce dossier dans `/addons/sco_mix_follower` (ou `/local_apps/…` selon la version) et la table de routes dans
    `/share/sco-mix/route_table.json`.
 2. Paramètres → Modules complémentaires → Boutique → ⋮ → Vérifier les mises à jour ; « sco-mix
    follower » apparaît dans « Modules complémentaires locaux ».
