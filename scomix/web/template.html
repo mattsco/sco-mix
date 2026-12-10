@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>{{TITLE}} — carte des morceaux</title>
+<style>
+.viz-root {
+  color-scheme: light;
+  --surface-0: #f6f6f4; --surface-1: #ffffff; --border: #e3e3e0;
+  --text-primary: #191919; --text-secondary: #666666; --grid: #ececea;
+  --s1:#257de0; --s2:#f47230; --s3:#00b894; --s4:#f2a600; --s5:#ee7fac; --s6:#008a17; --s7:#6a4ce2; --s8:#ec4647;
+  --seq-lo:#cce3fd; --seq-hi:#0e3d7e; --other:#c4c4bf;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --surface-0:#111111; --surface-1:#191919; --border:#2e2e2e;
+    --text-primary:#efefef; --text-secondary:#9c9c9c; --grid:#262626;
+    --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#d28e05; --s5:#e24d8b; --s6:#0aac23; --s7:#9887ef; --s8:#eb6263;
+    --seq-lo:#1757ac; --seq-hi:#cce3fd; --other:#4a4a4a;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Inter", sans-serif; }
+.viz-root { background: var(--surface-0); color: var(--text-primary); min-height: 100vh; display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px; grid-template-rows: auto 1fr; }
+header { grid-column: 1 / -1; padding: 16px 20px 8px; display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: baseline; }
+h1 { font-size: 18px; margin: 0; font-weight: 600; }
+.sub { color: var(--text-secondary); font-size: 13px; }
+.controls { display: flex; gap: 16px; margin-left: auto; align-items: center; }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--surface-1); }
+.seg button { border: 0; background: none; color: var(--text-secondary); padding: 5px 11px; font: inherit; font-size: 13px; cursor: pointer; }
+.seg button.on { background: var(--text-primary); color: var(--surface-1); }
+.label { color: var(--text-secondary); font-size: 12px; margin-right: 6px; }
+main { position: relative; padding: 0 8px 16px 20px; }
+svg { width: 100%; height: calc(100vh - 80px); background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; display: block; }
+circle.pt { stroke: var(--surface-1); stroke-width: 1.5; cursor: pointer; transition: opacity .15s; }
+circle.pt.dim { opacity: .12; }
+circle.pt.playing { stroke: var(--text-primary); stroke-width: 2.5; }
+text.clabel { font-size: 12px; font-weight: 600; fill: var(--text-primary); paint-order: stroke; stroke: var(--surface-1); stroke-width: 4px; pointer-events: none; }
+.tip { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px;
+  padding: 8px 10px; font-size: 12.5px; box-shadow: 0 4px 16px rgba(0,0,0,.12); max-width: 320px; display: none; }
+.tip b { display: block; font-size: 13px; }
+.tip .muted { color: var(--text-secondary); }
+aside { padding: 0 20px 16px 8px; overflow: auto; height: calc(100vh - 64px); }
+.player { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; }
+.player .now { font-size: 13px; min-height: 38px; }
+.player audio { width: 100%; height: 32px; margin-top: 6px; }
+.cl { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px; margin-bottom: 8px; cursor: pointer; }
+.cl.on { outline: 2px solid var(--text-primary); }
+.cl .head { display: flex; gap: 8px; align-items: center; font-weight: 600; font-size: 13px; }
+.sw { width: 12px; height: 12px; border-radius: 3px; flex: none; }
+.cl .meta { color: var(--text-secondary); font-size: 12px; margin-top: 2px; }
+.cl ol { margin: 8px 0 2px; padding-left: 20px; font-size: 12.5px; max-height: 320px; overflow: auto; }
+.cl li { cursor: pointer; padding: 1px 0; }
+.cl li:hover { text-decoration: underline; }
+.legend-seq { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-secondary); margin-bottom: 12px; }
+.legend-seq .bar { flex: 1; height: 10px; border-radius: 3px; }
+.card-legend { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px; margin-bottom: 8px; }
+.card-legend .legend-seq { margin: 0 0 4px; }
+.caveat { color: var(--text-secondary); font-size: 12px; margin: 8px 0 0; }
+</style>
+</head>
+<body>
+<div class="viz-root">
+  <header>
+    <h1>{{TITLE}} — carte des morceaux</h1>
+    <span class="sub" id="sub"></span>
+    <div class="controls">
+      <span><span class="label">Projection</span><span class="seg" id="proj"><button data-v="t" class="on">t-SNE</button><button data-v="u">UMAP</button></span></span>
+      <span><span class="label">Couleur</span><span class="seg" id="color"><button data-v="c" class="on">Cluster</button><button data-v="bpm">Tempo</button><button data-v="m">Mode</button><button data-v="s">Style</button></span></span>
+    </div>
+  </header>
+  <main>
+    <svg id="plot" role="img" aria-label="Nuage de points des morceaux"></svg>
+    <div class="tip" id="tip"></div>
+  </main>
+  <aside>
+    <div class="player"><div class="now" id="now"><span class="muted" style="color:var(--text-secondary)">Clique un point pour l'écouter. Flèches ← → : morceau voisin le plus proche.</span></div><audio id="audio" controls></audio></div>
+    <div id="route"></div>
+    <div id="legend"></div>
+    <p class="caveat">Les clusters sont calculés dans l'espace complet des features (Ward), pas sur la carte 2D : un point peut être dessiné loin de son cluster.</p>
+  </aside>
+</div>
+<script>
+const D = /*DATA*/;
+const P = D.points, C = D.clusters;
+const svg = document.getElementById('plot'), tip = document.getElementById('tip');
+const NS = 'http://www.w3.org/2000/svg';
+const css = n => getComputedStyle(document.querySelector('.viz-root')).getPropertyValue(n).trim();
+const catColor = c => css('--s' + ((c % 8) + 1));
+let proj = 't', colorBy = 'c', focus = null, playing = null;
+
+document.getElementById('sub').textContent =
+  `${P.length} morceaux · ${Object.keys(C).length} clusters · features : ${D.features}`;
+
+// ordre des clusters : par tempo médian
+const order = Object.keys(C).map(Number).sort((a, b) => C[a].tempo - C[b].tempo);
+
+function lerpHex(a, b, t) {
+  const p = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+  const A = p(a), B = p(b);
+  return '#' + A.map((v, i) => Math.round(v + (B[i] - v) * t).toString(16).padStart(2, '0')).join('');
+}
+const ext = k => { const v = P.map(p => p[k]).filter(v => v != null).sort((a, b) => a - b);
+  return [v[Math.floor(v.length * .03)], v[Math.floor(v.length * .97)]]; };
+const RANGE = { bpm: ext('bpm') };
+// couleur par style Discogs-EffNet : les 7 styles dominants les plus fréquents, le reste en « autre »
+// (au-delà de 8 teintes, deux couleurs ne se distinguent plus de façon fiable)
+const styleCount = {};
+P.forEach(p => { if (p.st && p.st[0]) styleCount[p.st[0]] = (styleCount[p.st[0]] || 0) + 1; });
+const TOP_STYLES = Object.entries(styleCount).sort((a, b) => b[1] - a[1]).slice(0, 7).map(e => e[0]);
+const styleSlot = p => { const k = TOP_STYLES.indexOf(p.st && p.st[0]); return k; };
+
+function color(p) {
+  if (colorBy === 'c') return catColor(p.c);
+  if (colorBy === 'm') return p.m ? css('--s7') : css('--s4');
+  if (colorBy === 's') { const k = styleSlot(p); return k < 0 ? css('--other') : css('--s' + (k + 1)); }
+  const v = p[colorBy]; if (v == null) return css('--grid');
+  const [lo, hi] = RANGE[colorBy];
+  return lerpHex(css('--seq-lo'), css('--seq-hi'), Math.max(0, Math.min(1, (v - lo) / (hi - lo))));
+}
+
+let W, H, sx, sy;
+function scales() {
+  const r = svg.getBoundingClientRect(); W = r.width; H = r.height;
+  const xs = P.map(p => p[proj + 'x']), ys = P.map(p => p[proj + 'y']);
+  const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  const pad = 28, s = Math.min((W - 2 * pad) / (x1 - x0), (H - 2 * pad) / (y1 - y0));
+  const ox = (W - s * (x1 - x0)) / 2, oy = (H - s * (y1 - y0)) / 2;
+  sx = v => ox + (v - x0) * s; sy = v => oy + (y1 - v) * s;
+}
+
+const dots = P.map((p, i) => {
+  const c = document.createElementNS(NS, 'circle');
+  c.setAttribute('r', 5); c.classList.add('pt');
+  c.addEventListener('mouseenter', e => showTip(p, e));
+  c.addEventListener('mousemove', e => moveTip(e));
+  c.addEventListener('mouseleave', () => tip.style.display = 'none');
+  c.addEventListener('click', () => (window.onDotClick && window.onDotClick(i)) || play(i));
+  svg.appendChild(c); return c;
+});
+const labels = order.map(c => { const t = document.createElementNS(NS, 'text'); t.classList.add('clabel');
+  t.setAttribute('text-anchor', 'middle'); t.textContent = c; svg.appendChild(t); return [c, t]; });
+
+function draw(animate) {
+  scales();
+  dots.forEach((d, i) => {
+    const p = P[i];
+    d.style.transition = animate ? 'cx .6s, cy .6s, opacity .15s' : 'opacity .15s';
+    d.setAttribute('cx', sx(p[proj + 'x'])); d.setAttribute('cy', sy(p[proj + 'y']));
+    d.setAttribute('fill', color(p));
+    d.classList.toggle('dim', focus !== null && p.c !== focus);
+    d.classList.toggle('playing', i === playing);
+  });
+  // étiquette = numéro du cluster, à la médiane de ses points (identité pas portée par la couleur seule)
+  labels.forEach(([c, t]) => {
+    const pts = P.filter(p => p.c === c), med = a => a.sort((x, y) => x - y)[Math.floor(a.length / 2)];
+    t.setAttribute('x', sx(med(pts.map(p => p[proj + 'x'])))); t.setAttribute('y', sy(med(pts.map(p => p[proj + 'y']))) - 9);
+    t.style.display = colorBy === 'c' && (focus === null || focus === c) ? '' : 'none';
+  });
+  legend();
+  if (window.onDraw) window.onDraw();
+}
+
+function showTip(p, e) {
+  tip.innerHTML = `<b>${esc(p.t)}</b>${esc(p.a)}<br><span class="muted">${p.bpm} BPM · ${p.key}${p.y ? ' · ' + p.y : ''}<br>` +
+    `cluster ${p.c} — ${esc(C[p.c].name)}${p.st && p.st.length ? '<br>Discogs : ' + esc(p.st.join(', ')) : ''}${p.g ? '<br>tag : ' + esc(p.g) : ''}</span>`;
+  tip.style.display = 'block'; moveTip(e);
+}
+function moveTip(e) {
+  const r = svg.parentElement.getBoundingClientRect();
+  let x = e.clientX - r.left + 14, y = e.clientY - r.top + 14;
+  if (x + 330 > r.width) x -= 350;
+  tip.style.left = x + 'px'; tip.style.top = y + 'px';
+}
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+const audio = document.getElementById('audio');
+function play(i) {
+  playing = i; const p = P[i];
+  audio.src = 'file://' + p.f.split('/').map(encodeURIComponent).join('/');
+  audio.currentTime = 0;
+  audio.addEventListener('loadedmetadata', () => { audio.currentTime = audio.duration * 0.35; }, { once: true });
+  audio.play();
+  document.getElementById('now').innerHTML = `<b>${esc(p.t)}</b><br>${esc(p.a)} · ${p.bpm} BPM · ${p.key} · cluster ${p.c}`;
+  draw(false);
+}
+// flèches : voisin le plus proche dans la projection affichée, dans la direction choisie
+document.addEventListener('keydown', e => {
+  if (playing === null || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+  e.preventDefault();
+  const p = P[playing], dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key];
+  let best = null, bd = Infinity;
+  P.forEach((q, i) => {
+    if (i === playing) return;
+    const dx = q[proj + 'x'] - p[proj + 'x'], dy = q[proj + 'y'] - p[proj + 'y'];
+    const along = dx * dir[0] + dy * dir[1]; if (along <= 0) return;
+    const d = Math.hypot(dx, dy) * (1 + Math.abs(dx * dir[1] - dy * dir[0]) / (along + 1e-9));
+    if (d < bd) { bd = d; best = i; }
+  });
+  if (best !== null) play(best);
+});
+
+function legend() {
+  const L = document.getElementById('legend');
+  if (colorBy === 'bpm') {
+    const [lo, hi] = RANGE[colorBy];
+    L.innerHTML = `<div class="legend-seq">${Math.round(lo)}<div class="bar" style="background:linear-gradient(90deg,${css('--seq-lo')},${css('--seq-hi')})"></div>${Math.round(hi)} BPM</div>`;
+  } else if (colorBy === 'm') {
+    L.innerHTML = `<div class="legend-seq"><span class="sw" style="background:${css('--s4')}"></span>majeur <span class="sw" style="background:${css('--s7')}"></span>mineur</div>`;
+  } else if (colorBy === 's') {
+    const other = P.length - TOP_STYLES.reduce((s, k) => s + styleCount[k], 0);
+    L.innerHTML = `<div class="card-legend">${TOP_STYLES.map((k, i) => `<div class="legend-seq" style="margin:0 0 4px"><span class="sw" style="background:${css('--s' + (i + 1))}"></span>${esc(k)} <span style="margin-left:auto">${styleCount[k]}</span></div>`).join('')}` +
+      `<div class="legend-seq"><span class="sw" style="background:${css('--other')}"></span>autre style <span style="margin-left:auto">${other}</span></div></div>`;
+  } else L.innerHTML = '';
+  order.forEach(c => {
+    const d = C[c], el = document.createElement('div');
+    el.className = 'cl' + (focus === c ? ' on' : '');
+    el.innerHTML = `<div class="head"><span class="sw" style="background:${catColor(c)}"></span>${c} · ${esc(d.name)}</div>` +
+      `<div class="meta">${d.n} morceaux · ${Math.round(d.minor * 100)} % mineur · ${esc(d.texture.join(', '))}<br>${d.styles && d.styles.length ? 'CLAP : ' + esc(d.genres.join(', ')) + '<br>' : ''}${esc(d.artists.join(', '))}</div>`;
+    if (focus === c) {
+      const ol = document.createElement('ol');
+      P.map((p, i) => [p, i]).filter(([p]) => p.c === c).sort((a, b) => a[0].bpm - b[0].bpm).forEach(([p, i]) => {
+        const li = document.createElement('li'); li.textContent = `${p.a} — ${p.t} (${p.bpm})`;
+        li.onclick = e => { e.stopPropagation(); play(i); }; ol.appendChild(li);
+      });
+      el.appendChild(ol);
+    }
+    el.onclick = () => { focus = focus === c ? null : c; draw(false); };
+    L.appendChild(el);
+  });
+}
+
+function seg(id, set) {
+  document.querySelectorAll(`#${id} button`).forEach(b => b.onclick = () => {
+    document.querySelectorAll(`#${id} button`).forEach(x => x.classList.toggle('on', x === b)); set(b.dataset.v);
+  });
+}
+seg('proj', v => { proj = v; draw(true); });
+seg('color', v => { colorBy = v; draw(false); });
+window.addEventListener('resize', () => draw(false));
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => draw(false));
+draw(false);
+</script>
+<!-- routes : out/roads.js et out/routes.js, écrits par routes.py -->
+<script src="roads.js"></script>
+<script src="routes.js"></script>
+</body>
+</html>

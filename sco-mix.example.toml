@@ -1,0 +1,20 @@
+# Copier en sco-mix.toml (ignoré par git) et adapter.
+
+# Music Assistant
+ma_url = "ws://192.168.1.10:8095/ws"
+ma_token_file = "~/.config/music-assistant/token"   # jeton longue durée (Réglages → Profil → Jetons)
+playlist = "Ma playlist"                           # nom exact de la playlist à cartographier
+
+# Le fournisseur « fichiers » de Music Assistant (SMB, dossier local…) donne à chaque morceau un
+# chemin relatif ; audio_root est le dossier où ce même chemin existe sur la machine d'analyse
+# (copie locale ou partage monté).
+audio_root = "~/Music"
+
+# Sans Music Assistant : analyser simplement un dossier
+# audio_dir = "~/Music/Ma playlist"
+
+features = "combined_effnet"
+
+# Machine Home Assistant (accès ssh, ex. add-on « Advanced SSH ») qui fait tourner l'add-on suiveur
+ha_ssh = "root@192.168.1.10"
+ha_share = "/share/sco-mix"

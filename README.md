@@ -1,0 +1,139 @@
+# sco-mix
+
+Cartographier une playlist de [Music Assistant](https://music-assistant.io), tracer des **routes** de
+morceaux voisins sur cette carte, puis faire suivre ces routes à la lecture : quand le **Smart Fade**
+de Music Assistant est actif, chaque transition mixe deux morceaux qui se ressemblent.
+
+```
+Music Assistant ──fetch──▶ analyse audio ──▶ carte t-SNE ──▶ réseau de routes ──push──▶ add-on suiveur ──▶ file de lecture
+ (playlist)                (librosa,          + clusters      (arbre couvrant,          (Home Assistant)     (Smart Fade)
+                            Discogs-EffNet)                    intersections)
+```
+
+Tout le calcul (audio, carte, routes) se fait sur un ordinateur. La machine Home Assistant ne reçoit
+qu'une table de routes et un petit suiveur qui la consulte.
+
+## Installation
+
+```bash
+git clone https://github.com/mattsco/sco-mix && cd sco-mix
+uv sync
+cp sco-mix.example.toml sco-mix.toml   # puis renseigner Music Assistant, la playlist, audio_root
+```
+
+Prérequis : Python 3.12, `ffmpeg` (pour décoder M4A/MP3), un jeton longue durée de Music Assistant, et
+les fichiers audio de la playlist accessibles en local (copie ou partage monté) : le fournisseur
+« fichiers » de Music Assistant donne à chaque morceau un chemin relatif, retrouvé sous `audio_root`.
+
+## Commandes
+
+```bash
+uv run sco-mix fetch          # lit la playlist dans Music Assistant → data/tracks.parquet
+uv run sco-mix analyze        # features librosa + embedding Discogs-EffNet (≈ 2 s par morceau ; --clap en plus)
+uv run sco-mix map            # t-SNE, UMAP, clusters → out/map.html
+uv run sco-mix routes         # réseau de routes → data/route_table.json (suiveur), out/roads.js (page)
+uv run sco-mix push --addon   # table + add-on → machine Home Assistant (ssh)
+uv run sco-mix all            # fetch, analyze, map, routes, push
+uv run sco-mix follow --dry-run   # faire tourner le suiveur ici et voir ses choix, sans toucher à la file
+uv run sco-mix eval           # comparer les espaces de features
+```
+
+Les analyses reprennent là où elles se sont arrêtées : après un ajout à la playlist, `sco-mix all`
+n'analyse que les nouveaux morceaux. `data/` et `out/` restent en local (ignorés par git).
+
+## Méthode
+
+### Analyse audio
+
+Chaque morceau est écouté sur **trois fenêtres de 30 s à 20 %, 50 % et 80 %** de sa durée : ni l'intro
+ni l'outro, souvent une boucle de batterie seule en musique électronique.
+
+- **Features faites main** (librosa) : tempo, clarté de la pulsation, densité d'attaques ; tonalité et
+  mode (profils de Krumhansl, notation Camelot) ; 20 MFCC, chroma ramené à la tonique, tonnetz,
+  contraste, brillance, énergie. Chaque groupe pèse le même poids, sinon les 40 colonnes de MFCC
+  écrasent le tempo.
+- **Discogs-EffNet** (Essentia / MTG-UPF, en ONNX) : embedding de 1280 dimensions d'un réseau entraîné
+  à reconnaître 400 styles Discogs (Deep House, Minimal, Dub Techno…), et score de chaque style.
+  Le front-end vient du paquet `essentia` (`TensorflowInputMusiCNN`) ; le modèle est téléchargé au
+  premier lancement dans `models/`.
+- **CLAP** (`laion/larger_clap_music`, option `--clap`) : embedding audio-texte, plus faible ici.
+
+**Tempo.** `librosa.feature.tempo` sort des valeurs crantées (117,5 / 123,0 / 129,2), et
+`librosa.beat.beat_track` comme `onset_detect` plantent (segfault numba dans `peak_pick`) sur
+macOS arm64. Le tempo est estimé par autocorrélation de l'enveloppe d'attaques, période fractionnaire
+affinée sur ses 8 premiers multiples. Contre les BPM de Deezer : 96 % à moins de 2 %, écart médian
+0,12 BPM ; le reste est surtout de la drum & bass (ambiguïté 2:3).
+
+### Quel espace pour « deux morceaux proches se ressemblent » ?
+
+`sco-mix eval` mesure, sur les 5 plus proches voisins de chaque morceau d'une playlist de 689 morceaux
+de musique électronique :
+
+| Espace | Écart de tempo médian | Tonalités compatibles | Même artiste | Même style Discogs dominant | Silhouette (k = 8) |
+|---|---|---|---|---|---|
+| hasard | 4,8 BPM | 0,19 | 0,003 | 0,14 | — |
+| features faites main | 3,4 BPM | 0,74 | 0,013 | 0,22 | 0,052 |
+| CLAP | 4,1 BPM | 0,22 | 0,005 | 0,17 | 0,082 |
+| Discogs-EffNet | **2,0 BPM** | 0,18 | 0,021 | **0,46** | 0,062 |
+| faites main + CLAP | 3,7 BPM | 0,55 | 0,010 | 0,21 | 0,046 |
+| **faites main + EffNet** (défaut) | 2,1 BPM | 0,48 | **0,023** | 0,39 | 0,035 |
+
+- EffNet bat CLAP sur tous les critères indépendants du modèle (tempo, artiste).
+- EffNet ignore la tonalité (au niveau du hasard) ; seules les features faites main la captent.
+  Les combiner garde presque le tempo d'EffNet et la moitié des voisins en tonalité compatible.
+- La silhouette reste basse partout : une playlist homogène ne se coupe pas en groupes nets, ce sont
+  des tranches d'un continuum. Ce qui compte, c'est la qualité des voisinages, d'où les routes.
+
+### Carte et clusters
+
+PCA à 30 dimensions, puis t-SNE (perplexité 30) et UMAP pour la carte, et classification hiérarchique
+de Ward (k = 8) **dans l'espace complet** : t-SNE déforme distances et densités, ses îlots ne prouvent
+rien. Un cluster est nommé par les styles Discogs qui le distinguent du reste de la playlist.
+
+### Routes
+
+Une route ne relie que des morceaux **voisins sur la carte** :
+
+1. **arbre couvrant minimal** des points t-SNE : le réseau le plus court qui relie tous les morceaux ;
+2. **découpage en routes** : la route principale est le plus long chemin de l'arbre ; à chaque
+   embranchement, la branche la plus longue continue la route et les autres deviennent des routes qui
+   partent de ce point, une **intersection** ;
+3. les branches de 6 morceaux ou moins (`--fold`) sont repliées dans la route voisine, pour que chaque
+   morceau soit sur une route.
+
+Sur la playlist de test : 27 routes (8 à 205 morceaux), 25 intersections, tous les morceaux couverts ;
+un pas vaut en médiane 1,5 fois la distance au plus proche voisin, contre 27 fois en lecture aléatoire.
+
+### Suiveur
+
+L'add-on (`follower/`, Python + websockets) écoute les événements de Music Assistant. Quand un lecteur
+joue un morceau de la table **et que son Smart Fade est actif** :
+
+- il avance sur la route vers le voisin pas encore joué ;
+- à une intersection, il **tire au sort** la branche, pour que deux soirées ne se ressemblent pas ;
+- au bout d'une route, il saute au morceau non joué le plus proche sur la carte ;
+- il place ce morceau en « suivant » dans la file (déplacé s'il y est déjà, ajouté sinon), et le Smart
+  Fade fait la transition.
+
+Aucune playlist n'est créée. En simulation sur la playlist de test, une soirée complète joue chaque
+morceau une fois, avec un pas médian de 1,6 fois la distance au plus proche voisin ; il reste un saut
+à chaque bout de route (≈ 5 % des transitions). Deux soirées partant du même morceau n'ont que 2 % de
+morceaux à la même place sur les 50 premiers.
+
+## La page
+
+`out/map.html` s'ouvre depuis le disque (Chrome) : carte t-SNE ou UMAP, couleur par cluster, tempo,
+mode ou style Discogs ; le réseau de routes dessiné sous les points. Un clic sur un point le joue puis
+enchaîne la suite de sa route ; à chaque intersection, la liste propose de changer de route.
+
+## Existant consulté
+
+- [ml4a AudioTSNEViewer](https://github.com/ml4a/ml4a-ofx/tree/master/apps/AudioTSNEViewer) : 13 MFCC +
+  deltas sur la première seconde de chaque son, t-SNE, lecture au survol. Pensé pour des échantillons ;
+  la lecture au clic de la page en reprend l'idée.
+- arXiv 2405.06747, *Music Emotion Prediction Using Recurrent Neural Networks* : un t-SNE de features
+  librosa y est jugé peu séparé, ce que confirment les mesures ci-dessus.
+
+## Licence
+
+MIT.

@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+data/
+out/
+models/
+sco-mix.toml
+.DS_Store

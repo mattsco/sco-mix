@@ -1,0 +1,32 @@
+[project]
+name = "sco-mix"
+version = "0.1.0"
+description = "Carte t-SNE d'une playlist Music Assistant, routes de morceaux voisins, et un suiveur qui fait mixer le Smart Fade sur ces routes"
+requires-python = ">=3.12"
+dependencies = [
+    "essentia==2.1b6.dev1389",
+    "librosa>=1.0.1",
+    "mutagen>=1.48.1",
+    "numpy>=2.5.5",
+    "onnxruntime>=1.32.0",
+    "pandas>=3.1.2",
+    "plotly>=7.2.0",
+    "pyarrow>=26.0.1",
+    "scikit-learn>=1.10.0",
+    "soundfile>=0.14.0",
+    "torch>=2.15.0",
+    "transformers>=5.27.0",
+    "umap-learn>=0.6.0",
+    "websockets>=17.4",
+]
+
+[project.scripts]
+sco-mix = "scomix.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.12.3,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "scomix"
+module-root = ""
