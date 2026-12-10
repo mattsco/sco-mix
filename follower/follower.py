@@ -137,7 +137,15 @@ class Follower:
         self.manage_cf, self.min_share, self.min_items = manage_crossfade, min_share, 20
         self.locks: dict[str, asyncio.Lock] = {}
         self.latest: dict[str, dict] = {}
+        # files dont le suiveur a allumé le fondu : gardé sur disque (/data dans l'add-on), sinon un
+        # redémarrage oublierait de le couper quand on repasse sur une playlist non cartographiée
+        self.state_file = os.environ.get("STATE_FILE") or ("/data/state.json" if os.path.isdir("/data") else "")
         self.cf_by_us: set[str] = set()
+        if self.state_file and os.path.exists(self.state_file):
+            try:
+                self.cf_by_us = set(json.load(open(self.state_file)).get("crossfade_by_us", []))
+            except (OSError, ValueError):
+                pass
         self.ids = itertools.count(1)
         self.pending: dict[str, asyncio.Future] = {}
         self.state = {}   # queue_id → {"item": queue_item_id traité, "items_key": signature de la file, "routed": bool}
@@ -196,6 +204,9 @@ class Follower:
             return
         await self.call("player_queues/crossfade", queue_id=q["queue_id"], crossfade_enabled=on)
         (self.cf_by_us.add if on else self.cf_by_us.discard)(q["queue_id"])
+        if self.state_file:
+            with open(self.state_file, "w") as f:
+                json.dump({"crossfade_by_us": sorted(self.cf_by_us)}, f)
         log.info("%s : fondu %s", q.get("display_name"), "activé" if on else "coupé")
 
     async def handle(self, q):
