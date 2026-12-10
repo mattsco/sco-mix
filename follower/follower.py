@@ -213,10 +213,27 @@ class Follower:
         qid = q["queue_id"]
         cur_item = q.get("current_item") or {}
         media = cur_item.get("media_item") or {}
-        st = self.state.setdefault(qid, {"item": None, "items_key": None, "routed": False, "net": None})
-        if not media or cur_item.get("queue_item_id") == st["item"]:
-            return                             # rien en cours, ou morceau déjà traité
+        st = self.state.setdefault(qid, {"item": None, "items_key": None, "routed": False, "net": None,
+                                         "chosen": None, "fixes": 0})
+        if not media:
+            return
+        if cur_item.get("queue_item_id") == st["item"]:
+            # morceau déjà traité ; mais si la file a été rebrassée après coup (shuffle_set juste après
+            # le lancement, par exemple), le suivant choisi n'est plus en place : on le remet, 3 fois au plus
+            net, chosen = st.get("net"), st.get("chosen")
+            if net is None or chosen is None or st.get("fixes", 0) >= 3 or self.dry:
+                return
+            if net.find((q.get("next_item") or {}).get("media_item") or {}) == chosen:
+                return
+            st["fixes"] = st.get("fixes", 0) + 1
+            items = await self.call("player_queues/items", queue_id=qid, limit=10000, offset=0) or []
+            ci = next((i for i, it in enumerate(items) if it["queue_item_id"] == st["item"]), None)
+            if ci is not None:
+                log.info("%s : file modifiée, suivant remis en place", q.get("display_name"))
+                await self.place(q, net, items, ci, chosen)
+            return
         st["item"] = cur_item.get("queue_item_id")
+        st["chosen"], st["fixes"] = None, 0
         self.tables.reload()
         items = await self.call("player_queues/items", queue_id=qid, limit=10000, offset=0) or []
         key = (len(items), items[0]["queue_item_id"] if items else None)
@@ -243,13 +260,19 @@ class Follower:
             nxt = net.choose(cur, {cur})
         if nxt is None:
             return
-        name = basename(net.uris[nxt])
+        st["chosen"] = nxt
+        if self.dry:
+            log.info("[simulation] %s : après %s → %s", q.get("display_name"), basename(net.uris[cur]),
+                     basename(net.uris[nxt]))
+            return
+        await self.place(q, net, items, ci, nxt)
+
+    async def place(self, q, net, items, ci, nxt):
+        """Met le morceau `nxt` juste après la position `ci` de la file."""
+        qid, name = q["queue_id"], basename(net.uris[nxt])
         after = [i for i in range(ci + 1, len(items)) if net.find(items[i].get("media_item") or {}) == nxt]
         if after and after[0] == ci + 1:       # la file a déjà le bon suivant
             log.info("%s : suivant = %s (déjà en place)", q.get("display_name"), name)
-            return
-        if self.dry:
-            log.info("[simulation] %s : après %s → %s", q.get("display_name"), basename(net.uris[cur]), name)
             return
         if after:                              # plus loin dans la file : on le remonte juste après le morceau en cours
             await self.call("player_queues/move_item", queue_id=qid,
