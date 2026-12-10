@@ -106,14 +106,24 @@ un pas vaut en médiane 1,5 fois la distance au plus proche voisin, contre 27 fo
 
 ### Suiveur
 
-L'add-on (`follower/`, Python + websockets) écoute les événements de Music Assistant. Quand un lecteur
-joue un morceau de la table **et que son Smart Fade est actif** :
+L'add-on (`follower/`, Python + websockets) écoute les événements de Music Assistant. Il n'agit que sur
+une file **cartographiée** : au moins 20 morceaux, dont 95 % dans la table de routes. Le réveil, une radio
+ou une autre playlist ne sont jamais touchés. Sur une file cartographiée :
 
 - il avance sur la route vers le voisin pas encore joué ;
 - à une intersection, il **tire au sort** la branche, pour que deux soirées ne se ressemblent pas ;
 - au bout d'une route, il saute au morceau non joué le plus proche sur la carte ;
-- il place ce morceau en « suivant » dans la file (déplacé s'il y est déjà, ajouté sinon), et le Smart
-  Fade fait la transition.
+- il place ce morceau en « suivant » dans la file (déplacé s'il y est déjà, ajouté sinon), et le fondu
+  enchaîné fait la transition ;
+- « déjà joué » se lit dans la file (ce qui précède le morceau en cours) : rien n'est perdu si l'add-on
+  redémarre, et « précédent » ne fait pas boucler.
+
+**Smart Fades seulement sur les routes.** Dans Music Assistant 2.10, Smart Fades est un module d'analyse
+audio du serveur (beats, énergie, tonalité) qui rend le fondu enchaîné « intelligent » ; le fondu
+lui-même s'active file par file (`player_queues/crossfade`). Avec l'option `manage_crossfade` (par
+défaut), le suiveur allume le fondu quand une file cartographiée démarre et le coupe quand on passe à
+autre chose, s'il l'avait allumé lui-même. Il suffit donc de couper le fondu du lecteur une fois : il ne
+se rallume que pour les routes.
 
 Aucune playlist n'est créée. En simulation sur la playlist de test, une soirée complète joue chaque
 morceau une fois, avec un pas médian de 1,6 fois la distance au plus proche voisin ; il reste un saut

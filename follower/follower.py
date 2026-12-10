@@ -1,8 +1,11 @@
 """sco-mix follower : fait suivre les routes pré-calculées à la file de Music Assistant.
 
-Quand un lecteur joue un morceau de la table de routes et que son Smart Fade est
-actif, le suiveur place en « suivant » un voisin de ce morceau sur le réseau de routes :
-le Smart Fade mixe alors deux morceaux voisins sur la carte.
+Quand la file d'un lecteur est une playlist cartographiée (au moins 20 morceaux, dont 95 %
+dans la table de routes), le suiveur place en « suivant » un voisin du morceau en cours sur
+le réseau de routes : le fondu enchaîné (Smart Fades s'il est installé) mixe alors deux
+morceaux voisins sur la carte. Les autres files (réveil, radio, autres playlists) ne sont
+jamais touchées. Avec --manage-crossfade, il allume le fondu sur les files cartographiées
+et le coupe quand on passe à autre chose, s'il l'avait allumé lui-même.
 
 Choix du suivant, sans calcul lourd (la table vient de `sco-mix routes`) :
 - avancer sur la route vers le voisin pas encore joué ;
@@ -10,8 +13,9 @@ Choix du suivant, sans calcul lourd (la table vient de `sco-mix routes`) :
 - au bout d'une route, sauter au morceau non joué le plus proche sur la carte ;
 - jamais deux fois le même morceau, jusqu'à ce que tout ait été joué.
 
-Le morceau visé est déplacé s'il est déjà dans la file (move_item), sinon ajouté en
-« next » (play_media option=next). Rien n'est fait si le Smart Fade est coupé.
+Le morceau visé est déplacé s'il est plus loin dans la file (move_item), sinon ajouté en
+« next » (play_media option=next). « Déjà joué » = ce qui précède le morceau en cours
+dans la file : l'état survit à un redémarrage du suiveur.
 
 Dépendance unique : websockets. Utilisable tel quel (test) ou dans l'add-on Home Assistant.
 
@@ -89,11 +93,16 @@ class Network:
 
 
 class Follower:
-    def __init__(self, url, token, net: Network, queues: set[str], dry_run: bool, always: bool = False):
+    def __init__(self, url, token, net: Network, queues: set[str], dry_run: bool, always: bool = False,
+                 manage_crossfade: bool = False, min_share: float = 0.95):
         self.url, self.token, self.net, self.queues, self.dry, self.always = url, token, net, queues, dry_run, always
+        self.manage_cf, self.min_share, self.min_items = manage_crossfade, min_share, 20
+        self.locks: dict[str, asyncio.Lock] = {}
+        self.latest: dict[str, dict] = {}
+        self.cf_by_us: set[str] = set()
         self.ids = itertools.count(1)
         self.pending: dict[str, asyncio.Future] = {}
-        self.state = {}   # queue_id → {"item": queue_item_id traité, "played": set}
+        self.state = {}   # queue_id → {"item": queue_item_id traité, "items_key": signature de la file, "routed": bool}
 
     async def call(self, command, **args):
         mid = str(next(self.ids))
@@ -124,53 +133,85 @@ class Follower:
         return not self.queues or q["queue_id"] in self.queues or q.get("display_name") in self.queues
 
     async def on_queue(self, q):
-        try:
-            await self.handle(q)
-        except Exception as e:  # une erreur sur un événement ne doit pas arrêter le suiveur
-            log.warning("file %s : %s", q.get("display_name"), e)
+        if not self.wanted(q):
+            return
+        lock = self.locks.setdefault(q["queue_id"], asyncio.Lock())
+        if lock.locked():          # rafale d'événements : on traite le dernier état une fois le précédent fini
+            self.latest[q["queue_id"]] = q
+            return
+        async with lock:
+            while q is not None:
+                try:
+                    await self.handle(q)
+                except Exception as e:  # une erreur sur un événement ne doit pas arrêter le suiveur
+                    log.warning("file %s : %s", q.get("display_name"), e)
+                q = self.latest.pop(q["queue_id"], None)
+
+    async def routed(self, q, items) -> bool:
+        """La file est-elle une playlist cartographiée ? (au moins `min_share` de ses morceaux dans la table)"""
+        if len(items) < self.min_items:   # un morceau lancé seul n'est pas une soirée
+            return False
+        hits = sum(self.net.find(it.get("media_item") or {}) is not None for it in items)
+        return hits / len(items) >= self.min_share
+
+    async def set_crossfade(self, q, on: bool):
+        """Fondu enchaîné seulement sur les playlists cartographiées (si --manage-crossfade)."""
+        if not self.manage_cf or bool(q.get("crossfade_enabled")) == on:
+            return
+        if not on and q["queue_id"] not in self.cf_by_us:
+            return                 # allumé par quelqu'un d'autre : on n'y touche pas
+        if self.dry:
+            log.info("[simulation] %s : fondu %s", q.get("display_name"), "activé" if on else "coupé")
+            return
+        await self.call("player_queues/crossfade", queue_id=q["queue_id"], crossfade_enabled=on)
+        (self.cf_by_us.add if on else self.cf_by_us.discard)(q["queue_id"])
+        log.info("%s : fondu %s", q.get("display_name"), "activé" if on else "coupé")
 
     async def handle(self, q):
-        if not self.wanted(q) or not (q.get("smart_fades_active") or self.always):
-            return
+        qid = q["queue_id"]
         cur_item = q.get("current_item") or {}
         media = cur_item.get("media_item") or {}
-        if not media:
-            return
-        self.net.reload()
-        cur = self.net.find(media)
-        st = self.state.setdefault(q["queue_id"], {"item": None, "played": set()})
-        if cur is None:                        # hors playlist : on oublie la promenade
-            st.update(item=None, played=set())
-            return
-        if cur_item.get("queue_item_id") == st["item"]:
-            return                             # déjà traité pour ce morceau
+        st = self.state.setdefault(qid, {"item": None, "items_key": None, "routed": False})
+        if not media or cur_item.get("queue_item_id") == st["item"]:
+            return                             # rien en cours, ou morceau déjà traité
         st["item"] = cur_item.get("queue_item_id")
-        st["played"].add(cur)
-        nxt = self.net.choose(cur, st["played"])
+        self.net.reload()
+        items = await self.call("player_queues/items", queue_id=qid, limit=10000, offset=0) or []
+        key = (len(items), items[0]["queue_item_id"] if items else None)
+        if key != st["items_key"]:             # file rechargée : est-ce une playlist cartographiée ?
+            st["items_key"], st["routed"] = key, await self.routed(q, items)
+            log.info("%s : file de %d morceaux, %s", q.get("display_name"), len(items),
+                     "cartographiée" if st["routed"] else "hors carte, le suiveur s'abstient")
+        await self.set_crossfade(q, st["routed"])
+        cur = self.net.find(media)
+        if not st["routed"] or cur is None:
+            return                             # autre playlist, radio, réveil… : on ne touche à rien
+        if not (q.get("crossfade_enabled") or q.get("smart_fades_active") or self.always or self.manage_cf):
+            return
+        # déjà joué = ce qui précède le morceau en cours dans la file : survit aux redémarrages,
+        # et « précédent » retombe sur un morceau joué dont on choisit un autre voisin
+        ci = next((i for i, it in enumerate(items) if it["queue_item_id"] == st["item"]), q.get("current_index") or 0)
+        played = {self.net.find(it.get("media_item") or {}) for it in items[:ci + 1]} - {None}
+        played.add(cur)
+        nxt = self.net.choose(cur, played)
         if nxt is None:                        # tout a été joué : on repart
-            st["played"] = {cur}
-            nxt = self.net.choose(cur, st["played"])
+            nxt = self.net.choose(cur, {cur})
         if nxt is None:
             return
-        nxt_media = (q.get("next_item") or {}).get("media_item") or {}
-        if nxt_media and self.net.find(nxt_media) == nxt:
+        name = basename(self.net.uris[nxt])
+        after = [i for i in range(ci + 1, len(items)) if self.net.find(items[i].get("media_item") or {}) == nxt]
+        if after and after[0] == ci + 1:
             return                             # la file a déjà le bon suivant
-        uri, name = self.net.uris[nxt], basename(self.net.uris[nxt])
         if self.dry:
             log.info("[simulation] %s : après %s → %s", q.get("display_name"), basename(self.net.uris[cur]), name)
             return
-        # déjà dans la file ? on le déplace juste après le morceau en cours
-        items = await self.call("player_queues/items", queue_id=q["queue_id"], limit=5000, offset=0)
-        ci = q.get("current_index") or 0
-        for idx, it in enumerate(items or []):
-            if idx > ci and self.net.find(it.get("media_item") or {}) == nxt:
-                if idx != ci + 1:
-                    await self.call("player_queues/move_item", queue_id=q["queue_id"],
-                                    queue_item_id=it["queue_item_id"], pos_shift=ci + 1 - idx)
-                log.info("%s : suivant = %s (déplacé)", q.get("display_name"), name)
-                return
-        await self.call("player_queues/play_media", queue_id=q["queue_id"], media=uri, option="next")
-        log.info("%s : suivant = %s (ajouté)", q.get("display_name"), name)
+        if after:                              # plus loin dans la file : on le remonte juste après le morceau en cours
+            await self.call("player_queues/move_item", queue_id=qid,
+                            queue_item_id=items[after[0]]["queue_item_id"], pos_shift=ci + 1 - after[0])
+            log.info("%s : suivant = %s (déplacé de %d places)", q.get("display_name"), name, after[0] - ci - 1)
+        else:                                  # absent après le morceau en cours (déjà passé, ou hors file)
+            await self.call("player_queues/play_media", queue_id=qid, media=self.net.uris[nxt], option="next")
+            log.info("%s : suivant = %s (ajouté)", q.get("display_name"), name)
 
     async def run(self):
         while True:
@@ -200,14 +241,19 @@ def main():
     ap.add_argument("--table", default=os.environ.get("ROUTE_TABLE", "/share/sco-mix/route_table.json"))
     ap.add_argument("--queue", action="append", default=[], help="queue_id ou nom du lecteur (défaut : tous)")
     ap.add_argument("--dry-run", action="store_true", help="annoncer les choix sans toucher à la file")
-    ap.add_argument("--always", action="store_true", help="suivre même sans Smart Fade (tests)")
+    ap.add_argument("--always", action="store_true", help="suivre même sans fondu enchaîné (tests)")
+    ap.add_argument("--manage-crossfade", action="store_true", default=os.environ.get("MANAGE_CROSSFADE") == "true",
+                    help="allumer le fondu sur les playlists cartographiées, le couper ensuite s'il l'a allumé")
+    ap.add_argument("--min-share", type=float, default=float(os.environ.get("MIN_SHARE", 0.95)),
+                    help="part des morceaux de la file présents dans la table pour la dire cartographiée")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     token = a.token or (open(a.token_file).read().strip() if a.token_file else None)
     if not token:
         raise SystemExit("Jeton Music Assistant manquant (--token, --token-file ou MA_TOKEN).")
     queues = set(a.queue) | {q for q in os.environ.get("QUEUES", "").split(",") if q}
-    asyncio.run(Follower(a.ma_url, token, Network(a.table), queues, a.dry_run, a.always).run())
+    asyncio.run(Follower(a.ma_url, token, Network(a.table), queues, a.dry_run, a.always,
+                         a.manage_crossfade, a.min_share).run())
 
 
 if __name__ == "__main__":

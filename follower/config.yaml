@@ -18,9 +18,13 @@ options:
   token: ""
   queues: []
   table: /share/sco-mix/route_table.json
+  manage_crossfade: true
+  min_share: 0.95
 schema:
   ma_url: str
   token: password
   queues:
     - str
   table: str
+  manage_crossfade: bool
+  min_share: float
