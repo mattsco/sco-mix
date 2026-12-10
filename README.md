@@ -38,7 +38,8 @@ uv run sco-mix -p "Ma playlist" map       # t-SNE, UMAP, clusters → out/<slug>
 uv run sco-mix -p "Ma playlist" routes    # réseau de routes → data/playlists/<slug>/route_table.json
 uv run sco-mix -p "Ma playlist" simulate  # soirées simulées : pas, sauts hors route, variété
 uv run sco-mix -p "Ma playlist" push      # table → <ha_share>/<slug>.json sur la machine Home Assistant
-uv run sco-mix follow --dry-run --duration 30   # le suiveur ici, sur toutes les tables locales, sans toucher à la file
+uv run sco-mix follow --dry-run --duration 30   # le suiveur ici, sans toucher à la file : tables locales
+                                                # (data/playlists/*), ou --table <dossier> pour d'autres
 uv run sco-mix eval                       # comparer les espaces de features
 ```
 
@@ -46,8 +47,15 @@ L'analyse audio est un cache partagé par toutes les playlists (`data/`), et rep
 arrêtée : un morceau déjà analysé pour une playlist ne l'est pas une deuxième fois. `data/` et `out/`
 restent en local (ignorés par git).
 
+**Depuis la version 0.1** (une seule playlist) : remplacer `playlist = "…"` par `playlists = ["…"]`
+dans `sco-mix.toml`, déplacer `data/tracks.parquet` et `data/route_table.json` dans
+`data/playlists/<slug>/`, effacer `out/*.html|js|csv`, relancer `sco-mix map` et `routes`, puis
+`sco-mix push --addon` : le push retire l'ancienne `route_table.json` de la machine Home Assistant, et
+l'option `table` de l'add-on doit pointer sur le dossier (`/share/sco-mix`).
+
 **Petites playlists.** La perplexité de t-SNE, le voisinage d'UMAP et le nombre de clusters
-s'adaptent à la taille (perplexité ≤ (n − 1)/3, au moins ~6 morceaux par cluster). Sur une playlist
+s'adaptent à la taille (perplexité ≤ (n − 1)/3, ~10 morceaux par cluster en moyenne ; Ward peut
+quand même isoler un morceau atypique). Sur une playlist
 d'une cinquantaine de morceaux, attendre 2 à 5 routes ; `sco-mix routes --fold 2` en donne plus et plus
 courtes.
 

@@ -154,7 +154,7 @@ def main(argv=None):
     print(f"{len(df)} morceaux, {X.shape[1]} dimensions ({args.features})")
 
     Xp = PCA(n_components=min(30, X.shape[1]), random_state=0).fit_transform(X)
-    args.k = min(args.k, max(2, len(df) // 6))  # au moins ~6 morceaux par cluster
+    args.k = min(args.k, max(2, len(df) // 10))  # petites playlists : ~10 morceaux par cluster en moyenne
     for k in range(4, min(17, len(df) // 3), 2):
         lab = AgglomerativeClustering(n_clusters=k, linkage="ward").fit_predict(Xp)
         print(f"  k={k:2d}  silhouette={silhouette_score(Xp, lab):.3f}")

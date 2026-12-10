@@ -234,8 +234,9 @@ class Follower:
             return
         name = basename(net.uris[nxt])
         after = [i for i in range(ci + 1, len(items)) if net.find(items[i].get("media_item") or {}) == nxt]
-        if after and after[0] == ci + 1:
-            return                             # la file a déjà le bon suivant
+        if after and after[0] == ci + 1:       # la file a déjà le bon suivant
+            log.info("%s : suivant = %s (déjà en place)", q.get("display_name"), name)
+            return
         if self.dry:
             log.info("[simulation] %s : après %s → %s", q.get("display_name"), basename(net.uris[cur]), name)
             return

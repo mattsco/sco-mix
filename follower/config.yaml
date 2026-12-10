@@ -1,5 +1,5 @@
 name: sco-mix follower
-version: "0.2.0"
+version: "0.2.1"
 slug: sco_mix_follower
 description: Fait suivre à Music Assistant les routes pré-calculées par sco-mix, pour que le Smart Fade mixe des morceaux voisins.
 url: https://github.com/mattsco/sco-mix
