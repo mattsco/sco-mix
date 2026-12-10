@@ -18,7 +18,7 @@ qu'une table de routes et un petit suiveur qui la consulte.
 ```bash
 git clone https://github.com/mattsco/sco-mix && cd sco-mix
 uv sync
-cp sco-mix.example.toml sco-mix.toml   # puis renseigner Music Assistant, la playlist, audio_root
+cp sco-mix.example.toml sco-mix.toml   # puis renseigner Music Assistant, les playlists, audio_root, ha_ssh
 ```
 
 Prérequis : Python 3.12, `ffmpeg` (pour décoder M4A/MP3), un jeton longue durée de Music Assistant, et
@@ -28,18 +28,28 @@ les fichiers audio de la playlist accessibles en local (copie ou partage monté)
 ## Commandes
 
 ```bash
-uv run sco-mix fetch          # lit la playlist dans Music Assistant → data/tracks.parquet
-uv run sco-mix analyze        # features librosa + embedding Discogs-EffNet (≈ 2 s par morceau ; --clap en plus)
-uv run sco-mix map            # t-SNE, UMAP, clusters → out/map.html
-uv run sco-mix routes         # réseau de routes → data/route_table.json (suiveur), out/roads.js (page)
-uv run sco-mix push --addon   # table + add-on → machine Home Assistant (ssh)
-uv run sco-mix all            # fetch, analyze, map, routes, push
-uv run sco-mix follow --dry-run   # faire tourner le suiveur ici et voir ses choix, sans toucher à la file
-uv run sco-mix eval           # comparer les espaces de features
+uv run sco-mix all                    # toutes les playlists de `playlists` : fetch, analyze, map, routes, push
+uv run sco-mix push --addon           # la première fois : copier aussi l'add-on suiveur (voir follower/README.md)
+
+# ou pas à pas, pour une playlist (-p, sinon la première de la liste)
+uv run sco-mix -p "Ma playlist" fetch     # lit la playlist dans Music Assistant → data/playlists/<slug>/tracks.parquet
+uv run sco-mix -p "Ma playlist" analyze   # features librosa + Discogs-EffNet (≈ 2 s par morceau ; --clap en plus)
+uv run sco-mix -p "Ma playlist" map       # t-SNE, UMAP, clusters → out/<slug>/map.html
+uv run sco-mix -p "Ma playlist" routes    # réseau de routes → data/playlists/<slug>/route_table.json
+uv run sco-mix -p "Ma playlist" simulate  # soirées simulées : pas, sauts hors route, variété
+uv run sco-mix -p "Ma playlist" push      # table → <ha_share>/<slug>.json sur la machine Home Assistant
+uv run sco-mix follow --dry-run --duration 30   # le suiveur ici, sur toutes les tables locales, sans toucher à la file
+uv run sco-mix eval                       # comparer les espaces de features
 ```
 
-Les analyses reprennent là où elles se sont arrêtées : après un ajout à la playlist, `sco-mix all`
-n'analyse que les nouveaux morceaux. `data/` et `out/` restent en local (ignorés par git).
+L'analyse audio est un cache partagé par toutes les playlists (`data/`), et reprend là où elle s'est
+arrêtée : un morceau déjà analysé pour une playlist ne l'est pas une deuxième fois. `data/` et `out/`
+restent en local (ignorés par git).
+
+**Petites playlists.** La perplexité de t-SNE, le voisinage d'UMAP et le nombre de clusters
+s'adaptent à la taille (perplexité ≤ (n − 1)/3, au moins ~6 morceaux par cluster). Sur une playlist
+d'une cinquantaine de morceaux, attendre 2 à 5 routes ; `sco-mix routes --fold 2` en donne plus et plus
+courtes.
 
 ## Méthode
 
@@ -106,9 +116,11 @@ un pas vaut en médiane 1,5 fois la distance au plus proche voisin, contre 27 fo
 
 ### Suiveur
 
-L'add-on (`follower/`, Python + websockets) écoute les événements de Music Assistant. Il n'agit que sur
-une file **cartographiée** : au moins 20 morceaux, dont 95 % dans la table de routes. Le réveil, une radio
-ou une autre playlist ne sont jamais touchés. Sur une file cartographiée :
+L'add-on (`follower/`, Python + websockets) écoute les événements de Music Assistant. Il lit toutes les
+tables du dossier partagé (une par playlist) et n'agit que sur une file **cartographiée** : au moins 20
+morceaux, dont 95 % dans une même table. C'est le contenu de la file qui compte, pas qui l'a lancée :
+une playlist cartographiée lancée par une automatisation (un réveil, par exemple) est suivie aussi ;
+une radio ou une playlist non cartographiée n'est jamais touchée. Sur une file cartographiée :
 
 - il avance sur la route vers le voisin pas encore joué ;
 - à une intersection, il **tire au sort** la branche, pour que deux soirées ne se ressemblent pas ;

@@ -1,4 +1,4 @@
-"""Réseau de routes sur la carte t-SNE → data/route_table.json (suiveur) + out/roads.js (page).
+"""Réseau de routes sur la carte t-SNE → data/playlists/<slug>/route_table.json (suiveur) + out/<slug>/roads.js (page).
 
     sco-mix routes [--fold 6]
 
@@ -17,7 +17,7 @@ Une route ne relie que des morceaux voisins **sur la carte** :
 L'espace et les coordonnées sont ceux de la carte en cours (out/clusters_<features>.csv,
 écrit par `sco-mix map` avec out/map.html) : relancer `sco-mix routes` après `sco-mix map`.
 
-data/route_table.json ne contient que des identifiants Music Assistant, des positions
+route_table.json ne contient que des identifiants Music Assistant, des positions
 sur la carte et les routes (listes d'indices) : c'est tout ce dont le suiveur a besoin.
 """
 import argparse
@@ -32,7 +32,7 @@ import pandas as pd
 from scipy.sparse.csgraph import minimum_spanning_tree
 from scipy.spatial.distance import pdist, squareform
 
-from .common import DATA, OUT, WEB
+from .common import OUT, PL, WEB
 from .config import CFG
 
 
@@ -187,8 +187,8 @@ def main(argv=None):
 
     # table du suiveur : URI Music Assistant de chaque morceau (sinon son nom de fichier)
     uri = {}
-    if (DATA / "tracks.parquet").exists():
-        t = pd.read_parquet(DATA / "tracks.parquet")
+    if (PL / "tracks.parquet").exists():
+        t = pd.read_parquet(PL / "tracks.parquet")
         uri = dict(zip(t["file"], t["uri"]))
     table = {
         "playlist": CFG.playlist,
@@ -199,8 +199,8 @@ def main(argv=None):
         "xy": np.round(Y, 3).tolist(),
         "roads": [[int(i) for i in r["nodes"]] for r in roads],
     }
-    DATA.mkdir(parents=True, exist_ok=True)
-    (DATA / "route_table.json").write_text(json.dumps(table, ensure_ascii=False))
+    PL.mkdir(parents=True, exist_ok=True)
+    (PL / "route_table.json").write_text(json.dumps(table, ensure_ascii=False))
 
     data = {
         "features": features,
@@ -209,7 +209,7 @@ def main(argv=None):
     }
     (OUT / "roads.js").write_text("window.ROADS = " + json.dumps(data, ensure_ascii=False) + ";\n")
     shutil.copy(WEB / "routes.js", OUT / "routes.js")
-    print(f"→ {DATA / 'route_table.json'} (suiveur), {OUT / 'roads.js'} (page)")
+    print(f"→ {PL / 'route_table.json'} (suiveur), {OUT / 'roads.js'} (page)")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Lit une playlist de Music Assistant → data/tracks.parquet.
+"""Lit une playlist de Music Assistant → data/playlists/<slug>/tracks.parquet.
 
 Pour chaque morceau : son URI Music Assistant (clé du suiveur), son chemin chez le
 fournisseur « fichiers » et le chemin local correspondant sous `audio_root`.
@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from .common import DATA
+from .common import PL
 from .config import CFG
 from .ma import MusicAssistant
 
@@ -23,7 +23,7 @@ def find_playlist(ma, name):
 
 def main(argv=None):
     if not CFG.playlist:
-        raise SystemExit("Indique `playlist` dans sco-mix.toml.")
+        raise SystemExit("Indique `playlists` dans sco-mix.toml, ou sco-mix -p \"Nom de la playlist\".")
     with MusicAssistant(CFG.ma_url, CFG.ma_token) as ma:
         pl = find_playlist(ma, CFG.playlist)
         tracks = ma.call("music/playlists/playlist_tracks", item_id=str(pl["item_id"]),
@@ -45,8 +45,8 @@ def main(argv=None):
             "position": t.get("position"),
         })
     df = pd.DataFrame(rows)
-    DATA.mkdir(parents=True, exist_ok=True)
-    df.to_parquet(DATA / "tracks.parquet")
+    PL.mkdir(parents=True, exist_ok=True)
+    df.to_parquet(PL / "tracks.parquet")
     dup = df["file"][df["file"].duplicated() & (df["file"] != "")]
     missing = (df["local_path"] == "").sum()
     print(f"« {pl['name']} » : {len(df)} morceaux, {len(df) - missing} retrouvés sous {CFG.audio_root}")

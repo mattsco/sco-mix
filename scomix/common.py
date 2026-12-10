@@ -10,7 +10,8 @@ from mutagen import File as MutagenFile
 from .config import CFG
 
 ROOT = CFG.root
-DATA = CFG.data_dir
+DATA = CFG.data_dir          # cache d'analyse partagé (features, embeddings)
+PL = CFG.playlist_dir        # données de la playlist en cours (tracks.parquet, route_table.json)
 OUT = CFG.out_dir
 WEB = Path(__file__).parent / "web"
 AUDIO_EXT = {".flac", ".mp3", ".m4a", ".wav", ".ogg"}
@@ -24,18 +25,18 @@ WINDOW_SEC = 30.0
 def list_tracks() -> list[Path]:
     """Fichiers audio à analyser.
 
-    Après `sco-mix fetch` : les morceaux de la playlist Music Assistant (data/tracks.parquet),
+    Après `sco-mix fetch` : les morceaux de la playlist Music Assistant (data/playlists/<slug>/tracks.parquet),
     retrouvés sur le disque local par `audio_root`. Sinon : tous les fichiers de `audio_dir`.
     La clé d'un morceau dans toute l'analyse est son nom de fichier.
     """
-    tracks = DATA / "tracks.parquet"
+    tracks = PL / "tracks.parquet"
     if tracks.exists():
         import pandas as pd
         df = pd.read_parquet(tracks)
         paths = [Path(p) for p in df["local_path"] if p]
         return sorted(p for p in paths if p.exists())
     if CFG.audio_dir is None:
-        raise SystemExit("Ni data/tracks.parquet (sco-mix fetch) ni audio_dir dans sco-mix.toml.")
+        raise SystemExit(f"Ni {tracks} (sco-mix fetch) ni audio_dir dans sco-mix.toml.")
     return sorted(p for p in CFG.audio_dir.iterdir() if p.suffix.lower() in AUDIO_EXT)
 
 

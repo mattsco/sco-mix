@@ -1,19 +1,26 @@
 """sco-mix : carte t-SNE d'une playlist Music Assistant, routes de morceaux voisins, mix sur les routes.
 
+    sco-mix [-p "Playlist"] <commande>   (défaut : la première de `playlists` dans sco-mix.toml)
+
     sco-mix fetch              lire la playlist dans Music Assistant
     sco-mix analyze [--clap]   features librosa + embedding Discogs-EffNet (+ CLAP)
     sco-mix map                t-SNE, UMAP, clusters → out/map.html
-    sco-mix routes             réseau de routes → data/route_table.json, out/roads.js
+    sco-mix routes             réseau de routes → data/playlists/<slug>/route_table.json, out/<slug>/roads.js
     sco-mix push [--addon]     table de routes (et add-on) → machine Home Assistant
-    sco-mix follow [--dry-run] lancer le suiveur ici (test), au lieu de l'add-on
+    sco-mix follow [--dry-run] [--duration 30]   suiveur ici (test), au lieu de l'add-on
+    sco-mix simulate [--runs 5]  soirées simulées sur les routes : pas, sauts, variété
     sco-mix eval               comparer les espaces de features
-    sco-mix all                fetch, analyze, map, routes, push
+    sco-mix all                fetch, analyze, map, routes, push, pour chaque playlist de `playlists`
 """
 import sys
 
 
 def main():
+    import os
     argv = sys.argv[1:]
+    if argv[:1] in (["-p"], ["--playlist"]) and len(argv) > 1:
+        os.environ["SCOMIX_PLAYLIST"] = argv[1]   # lu par config.py, importé après
+        argv = argv[2:]
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__)
         return
@@ -39,22 +46,28 @@ def main():
         push.main(rest)
     elif cmd == "follow":
         import runpy
+        from pathlib import Path
         from .config import CFG
-        from .common import DATA
         sys.argv = ["follower", "--ma-url", CFG.ma_url, "--token", CFG.ma_token,
-                    "--table", str(DATA / "route_table.json"), *rest]
-        runpy.run_path(str(__import__("pathlib").Path(__file__).resolve().parent.parent / "follower" / "follower.py"),
-                       run_name="__main__")
+                    "--table", str(CFG.data_dir / "playlists"), *rest]
+        runpy.run_path(str(Path(__file__).resolve().parent.parent / "follower" / "follower.py"), run_name="__main__")
+    elif cmd == "simulate":
+        from . import simulate
+        simulate.main(rest)
     elif cmd == "eval":
         from . import eval as ev
         ev.main(rest)
     elif cmd == "all":
-        from . import fetch, features, effnet, mapping, routes, push
-        fetch.main([])
-        features.main()
-        effnet.main()
-        mapping.main([])
-        routes.main([])
-        push.main([])
+        import subprocess
+        from .config import CFG
+        names = [os.environ["SCOMIX_PLAYLIST"]] if os.environ.get("SCOMIX_PLAYLIST") else CFG.playlists
+        for name in names:   # un processus par playlist : chemins et config propres à chacune
+            print(f"=== {name}", flush=True)
+            for step in ("fetch", "analyze", "map", "routes", "push"):
+                subprocess.run([sys.executable, "-m", "scomix.cli", "-p", name, step], check=True)
     else:
         raise SystemExit(f"Commande inconnue : {cmd}\n{__doc__}")
+
+
+if __name__ == "__main__":
+    main()

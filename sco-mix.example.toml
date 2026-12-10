@@ -2,8 +2,11 @@
 
 # Music Assistant
 ma_url = "ws://192.168.1.10:8095/ws"
-ma_token_file = "~/.config/music-assistant/token"   # jeton longue durée (Réglages → Profil → Jetons)
-playlist = "Ma playlist"                           # nom exact de la playlist à cartographier
+ma_token_file = "~/.config/music-assistant/token"   # jeton longue durée (Réglages → Profil → Jetons), ou MA_TOKEN
+# playlists à cartographier, noms exacts dans Music Assistant ; `sco-mix -p "Nom" <commande>` en choisit une,
+# sinon la première ; `sco-mix all` les fait toutes. Chacune a ses données (data/playlists/<slug>/),
+# sa page (out/<slug>/map.html) et sa table sur la machine Home Assistant (<ha_share>/<slug>.json).
+playlists = ["Ma playlist", "Une autre"]
 
 # Le fournisseur « fichiers » de Music Assistant (SMB, dossier local…) donne à chaque morceau un
 # chemin relatif ; audio_root est le dossier où ce même chemin existe sur la machine d'analyse

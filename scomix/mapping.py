@@ -1,4 +1,4 @@
-"""Carte 2D (t-SNE et UMAP) + clusters + page HTML + sous-playlists M3U.
+"""Carte 2D (t-SNE et UMAP) + clusters + page HTML (out/<slug>/map.html).
 
     sco-mix map [--k 8] [--features combined_effnet|effnet|handcrafted|clap|combined]
 
@@ -7,6 +7,7 @@ coordonnées t-SNE : t-SNE déforme les distances et les densités, ses « îlot
 ne sont pas des preuves de clusters. La carte sert à voir, les clusters à couper.
 """
 import argparse
+import warnings
 import json
 import re
 
@@ -19,7 +20,10 @@ from sklearn.metrics import silhouette_score
 from sklearn.preprocessing import StandardScaler
 import umap
 
-from .common import DATA, OUT, WEB, path_index
+warnings.filterwarnings("ignore", module="umap")  # avertissements n_jobs / layout sans conséquence
+warnings.filterwarnings("ignore", message=".*n_jobs.*")
+
+from .common import DATA, OUT, PL, WEB, path_index
 from .config import CFG
 
 # Groupes de features faites main ; chaque groupe pèse autant qu'une seule feature × √n,
@@ -43,8 +47,8 @@ N_STYLES = 60
 
 def load() -> pd.DataFrame:
     df = pd.read_parquet(DATA / "handcrafted.parquet")
-    if (DATA / "tracks.parquet").exists():  # seulement les morceaux de la playlist en cours
-        keep = set(pd.read_parquet(DATA / "tracks.parquet")["file"])
+    if (PL / "tracks.parquet").exists():  # seulement les morceaux de la playlist en cours
+        keep = set(pd.read_parquet(PL / "tracks.parquet")["file"])
         df = df[df["file"].isin(keep)]
     if (DATA / "clap.npz").exists():  # CLAP est optionnel (sco-mix analyze --clap)
         z = np.load(DATA / "clap.npz", allow_pickle=True)
@@ -150,20 +154,22 @@ def main(argv=None):
     print(f"{len(df)} morceaux, {X.shape[1]} dimensions ({args.features})")
 
     Xp = PCA(n_components=min(30, X.shape[1]), random_state=0).fit_transform(X)
-    for k in range(4, 17, 2):
+    args.k = min(args.k, max(2, len(df) // 6))  # au moins ~6 morceaux par cluster
+    for k in range(4, min(17, len(df) // 3), 2):
         lab = AgglomerativeClustering(n_clusters=k, linkage="ward").fit_predict(Xp)
         print(f"  k={k:2d}  silhouette={silhouette_score(Xp, lab):.3f}")
     labels = AgglomerativeClustering(n_clusters=args.k, linkage="ward").fit_predict(Xp)
 
-    tsne = TSNE(n_components=2, perplexity=30, init="pca", learning_rate="auto",
+    n = len(df)  # petites playlists : la perplexité et le voisinage doivent rester sous n
+    tsne = TSNE(n_components=2, perplexity=min(30, max(5, (n - 1) // 3)), init="pca", learning_rate="auto",
                 random_state=0).fit_transform(Xp)
-    um = umap.UMAP(n_neighbors=15, min_dist=0.15, random_state=0).fit_transform(Xp)
+    um = umap.UMAP(n_neighbors=min(15, n - 1), min_dist=0.15, random_state=0).fit_transform(Xp)
 
     info = name_clusters(df, labels)
     for c, d in sorted(info.items(), key=lambda kv: -kv[1]["n"]):
         print(f"  [{c}] {d['n']:3d}  {d['name']}  — {', '.join(d['artists'][:3])}")
 
-    OUT.mkdir(exist_ok=True)
+    OUT.mkdir(parents=True, exist_ok=True)
     df["cluster"] = labels
     df["tsne_x"], df["tsne_y"] = tsne.T
     df["umap_x"], df["umap_y"] = um.T
