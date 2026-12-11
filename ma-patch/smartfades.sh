@@ -13,7 +13,7 @@
 # « Advanced SSH & Web Terminal » avec le mode protection désactivé :
 #   MA_DOCKER_SSH="root@homeassistant.local"            (obligatoire)
 #   MA_DOCKER_SSH_OPTS="-p 22"                          (facultatif)
-#   MA_CONTAINER="addon_d5369777_music_assistant"       (facultatif)
+#   MA_CONTAINER="app_d5369777_music_assistant"         (facultatif)
 #
 # Sans --restart, rien ne redémarre : les fichiers sont en place mais Music Assistant
 # garde l'ancien code en mémoire jusqu'au prochain « docker restart ». De la musique
@@ -24,7 +24,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PATCH_VERSION="2.10.15"
 PATCH="$HERE/ma-${PATCH_VERSION}-long-blend.patch"
 MARKER="controllers/streams/smart_fades/.scomix-long-blend"
-CONTAINER="${MA_CONTAINER:-addon_d5369777_music_assistant}"
+CONTAINER="${MA_CONTAINER:-app_d5369777_music_assistant}"
 BACKUP_ROOT="$HERE/../out/ma-patch-backup"
 
 : "${MA_DOCKER_SSH:?définir MA_DOCKER_SSH, par ex. root@homeassistant.local}"
@@ -49,7 +49,8 @@ ma_version() {
     || echo "inconnue"
 }
 
-is_applied() { in_ma test -f "$1/$MARKER"; }
+# « test » passe par le shell : le venv de MA a un /app/venv/bin/test (lanceur unittest)
+is_applied() { in_ma sh -c '[ -f "$0" ]' "$1/$MARKER"; }
 
 restart_ma() {
   echo "Redémarrage du conteneur $CONTAINER…"
@@ -107,8 +108,8 @@ cmd_apply() {
   in_ma sh -c "mkdir -p /tmp/scomix-orig && tar -C '$(dirname "$pkg")' -cf /tmp/scomix-orig/stock.tar $(sed 's#^#music_assistant/#' "$work/files" | tr '\n' ' ')"
 
   echo "Envoi des fichiers patchés…"
-  tar -C "$work/new" -cf - $(sed 's#^#music_assistant/#' "$work/files") \
-    | in_ma tar -C "$(dirname "$pkg")" -xf -
+  tar --no-xattrs -C "$work/new" -cf - $(sed 's#^#music_assistant/#' "$work/files") \
+    | in_ma tar --no-same-owner -C "$(dirname "$pkg")" -xf -
   echo "long-blend patch for $PATCH_VERSION, applied $(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     | in_ma sh -c "cat > '$pkg/$MARKER'"
   echo "Patch appliqué (originaux gardés dans $backup et /tmp/scomix-orig du conteneur)."
@@ -127,10 +128,11 @@ cmd_revert() {
     echo "Patch absent : rien à défaire."
     return 0
   fi
-  if in_ma test -f /tmp/scomix-orig/stock.tar; then
+  if in_ma sh -c '[ -f /tmp/scomix-orig/stock.tar ]'; then
     in_ma tar -C "$(dirname "$pkg")" -xf /tmp/scomix-orig/stock.tar
   elif [[ -d "$BACKUP_ROOT/$ver/music_assistant" ]]; then
-    tar -C "$BACKUP_ROOT/$ver" -cf - music_assistant | in_ma tar -C "$(dirname "$pkg")" -xf -
+    tar --no-xattrs -C "$BACKUP_ROOT/$ver" -cf - music_assistant \
+      | in_ma tar --no-same-owner -C "$(dirname "$pkg")" -xf -
   else
     echo "Pas de copie des originaux : « docker restart » ne suffit pas, redémarrer l'add-on" >&2
     echo "depuis Home Assistant recrée le conteneur d'origine." >&2
