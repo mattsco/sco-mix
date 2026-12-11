@@ -1,7 +1,8 @@
 """sco-mix follower : fait suivre les routes pré-calculées à la file de Music Assistant.
 
 Quand la file d'un lecteur est une playlist cartographiée (au moins 20 morceaux, dont 95 %
-dans la table de routes), le suiveur place en « suivant » un voisin du morceau en cours sur
+dans la table de routes), ou une courte file lancée depuis un morceau d'une playlist
+cartographiée (tous ses morceaux dans la table : « lancer un morceau » suffit), le suiveur place en « suivant » un voisin du morceau en cours sur
 le réseau de routes : le fondu enchaîné (Smart Fades s'il est installé) mixe alors deux
 morceaux voisins sur la carte. Les autres files (réveil, radio, autres playlists) ne sont
 jamais touchées. Avec --manage-crossfade, il allume le fondu sur les files cartographiées
@@ -131,6 +132,17 @@ class Tables:
                 best, score = net, share
         return best if score >= min_share else None
 
+    def seed(self, items):
+        """Une courte file dont tous les morceaux sont dans une table (on a lancé un morceau) : cette table.
+
+        Si le morceau est dans plusieurs tables, la plus grande l'emporte."""
+        if not items:
+            return None
+        for net in sorted(self.nets.values(), key=lambda n: -len(n.uris)):
+            if all(net.find(it.get("media_item") or {}) is not None for it in items):
+                return net
+        return None
+
 
 class Follower:
     def __init__(self, url, token, tables: Tables, queues: set[str], dry_run: bool, always: bool = False,
@@ -243,9 +255,13 @@ class Follower:
         if key != st["items_key"]:             # file rechargée : est-ce une playlist cartographiée, et laquelle ?
             st["items_key"] = key
             st["net"] = self.tables.best(items, self.min_items, self.min_share)
+            seeded = st["net"] is None and len(items) < self.min_items and self.tables.seed(items) is not None
+            if seeded:                         # un morceau lancé seul : la route continue à partir de lui
+                st["net"] = self.tables.seed(items)
             st["routed"] = st["net"] is not None
             log.info("%s : file de %d morceaux, %s", q.get("display_name"), len(items),
-                     f"cartographiée (« {st['net'].playlist} »)" if st["routed"] else "hors carte, le suiveur s'abstient")
+                     (f"lancée depuis un morceau de « {st['net'].playlist} »" if seeded else
+                      f"cartographiée (« {st['net'].playlist} »)") if st["routed"] else "hors carte, le suiveur s'abstient")
         await self.set_crossfade(q, st["routed"])
         net = st.get("net")
         cur = net.find(media) if net else None

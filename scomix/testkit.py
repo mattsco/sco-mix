@@ -1,13 +1,17 @@
 """Jeu de test synthétique pour vérifier les transitions sur un vrai lecteur.
 
 Huit morceaux simples : grosse caisse sur chaque temps (plus forte sur le premier de la mesure),
-clap sur 2 et 4, charleston entre les temps, et un accord tenu propre à chaque morceau, du
-premier au dernier temps. Pas d'intro creuse : dès la première seconde, on entend tout.
+clap sur 2 et 4, charleston entre les temps, un accord tenu et un arpège propres à chaque
+morceau. Pas d'intro creuse : dès la première seconde, on entend tout.
+
+Les morceaux impairs sont entièrement à gauche, les pairs entièrement à droite : au casque,
+la durée du mix s'entend comme le temps où les deux oreilles jouent ensemble.
 
 À l'écoute :
-- un blanc = l'accord s'interrompt ;
-- un beat mal calé = chaque temps sonne en galop (deux coups rapprochés) ;
-- un mix réussi = les deux accords se mêlent, un seul coup par temps.
+- un blanc = les deux oreilles se taisent ;
+- un enchaînement sans mix = le son saute d'une oreille à l'autre d'un coup ;
+- un beat mal calé = chaque temps sonne en galop (deux coups rapprochés, un par oreille) ;
+- un mix réussi = les deux oreilles jouent un moment, un seul coup par temps.
 
 Les transitions visent les cas du planificateur de Smart Fades (Music Assistant 2.10) :
 
@@ -60,7 +64,7 @@ def env(n_samples, sr, tau):
     return np.exp(-np.arange(n_samples) / (tau * sr))
 
 
-def render(bpm, root, mode, sr, seed):
+def render(bpm, root, mode, sr, seed, side):
     rng = np.random.default_rng(seed)
     beat = 60.0 / bpm
     n = int(round(BARS * 4 * beat * sr))
@@ -90,11 +94,24 @@ def render(bpm, root, mode, sr, seed):
         f = f0 * 2 ** (semi / 12)
         pad += np.sin(2 * np.pi * f * tt) + 0.3 * np.sin(2 * np.pi * 2 * f * tt)
     out += 0.06 * pad
+    # arpège en croches, motif propre à chaque morceau : on sait qui joue sans regarder
+    notes = [0, third, 7, 12]
+    motif = rng.choice(len(notes), size=8)
+    pl = int(0.9 * beat / 2 * sr)
+    tp = np.arange(pl) / sr
+    for e in range(BARS * 8):
+        s = int(round(e * beat / 2 * sr))
+        if s >= n:
+            break
+        f = 2 * f0 * 2 ** (notes[motif[e % 8]] / 12)
+        tone = (np.sin(2 * np.pi * f * tp) + 0.4 * np.sin(4 * np.pi * f * tp)) * env(pl, sr, 0.09)
+        out[s:s + pl] += 0.18 * tone[: n - s]
     fade = int(0.02 * sr)                                    # pas de clic aux bords
     out[:fade] *= np.linspace(0, 1, fade)
     out[-fade:] *= np.linspace(1, 0, fade)
     out *= 0.89 / np.abs(out).max()                          # crête à -1 dBFS
-    return np.stack([out, out], axis=1)
+    silent = np.zeros(n)
+    return np.stack([out, silent] if side == "L" else [silent, out], axis=1)
 
 
 def gen(out_dir):
@@ -102,11 +119,14 @@ def gen(out_dir):
     os.makedirs(out_dir, exist_ok=True)
     for n, bpm, root, mode, sr, _ in TRACKS:
         path = os.path.join(out_dir, filename(n, bpm, root, mode, sr))
-        sf.write(path, render(bpm, root, mode, sr, seed=n), sr, subtype="PCM_16" if sr == 44100 else "PCM_24")
+        sf.write(path, render(bpm, root, mode, sr, seed=n, side="L" if n % 2 else "R"), sr, subtype="PCM_16" if sr == 44100 else "PCM_24")
         tags = FLAC(path)
         tags["title"] = f"sco-mix test {n:02d} · {bpm} BPM · {root} {mode}" + ("" if sr == 44100 else f" · {sr // 1000} kHz")
         tags["artist"] = "sco-mix testkit"
-        tags["album"] = "sco-mix test"
+        # un album par morceau : Music Assistant ne fond jamais deux morceaux du même album
+        # (réglage « allow_crossfade_same_album », désactivé par défaut)
+        tags["album"] = f"sco-mix test {n:02d}"
+        tags["albumartist"] = "sco-mix testkit"
         tags["tracknumber"] = str(n)
         tags["bpm"] = str(bpm)
         tags["initialkey"] = f"{root}{'m' if mode == 'min' else ''}"

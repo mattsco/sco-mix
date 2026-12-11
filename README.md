@@ -167,7 +167,9 @@ L'add-on (`follower/`, Python + websockets) écoute les événements de Music As
 tables du dossier partagé (une par playlist) et n'agit que sur une file **cartographiée** : au moins 20
 morceaux, dont 95 % dans une même table. C'est le contenu de la file qui compte, pas qui l'a lancée :
 une playlist cartographiée lancée par une automatisation (un réveil, par exemple) est suivie aussi ;
-une radio ou une playlist non cartographiée n'est jamais touchée. Sur une file cartographiée :
+une radio ou une playlist non cartographiée n'est jamais touchée. **Lancer un seul morceau** d'une playlist
+cartographiée suffit aussi (depuis 0.2.6) : une courte file dont tous les morceaux sont dans une table est
+prise en charge, et la route continue à partir de ce morceau. Sur une file cartographiée :
 
 - il avance sur la route vers le voisin pas encore joué ;
 - à une intersection, il **tire au sort** la branche, pour que deux soirées ne se ressemblent pas ;
