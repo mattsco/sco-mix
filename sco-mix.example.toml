@@ -19,6 +19,9 @@ audio_root = "~/Music"
 # Espace de la carte : "dj" (défaut, voisins que Smart Fades peut mixer longuement : tempo, tonalité
 # S-KEY, Discogs-EffNet) ou "combined_effnet" (voisins qui se ressemblent, sans contrainte de mix)
 features = "dj"
+# un autre espace pour certaines playlists (une petite playlist variée garde mieux ses styles ensemble
+# en combined_effnet)
+# features_by_playlist = { "Une autre" = "combined_effnet" }
 
 # Machine Home Assistant (accès ssh, ex. add-on « Advanced SSH ») qui fait tourner l'add-on suiveur
 ha_ssh = "root@192.168.1.10"

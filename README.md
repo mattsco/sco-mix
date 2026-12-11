@@ -130,6 +130,8 @@ Playlist de 53 morceaux pop, jazz, soul (tempos de 85 à 178 BPM) :
 - Sur une petite playlist variée, on ne peut pas tout avoir : `dj` aligne les tempos et double les mix
   longs, mais met côte à côte du jazz et de la pop de même tempo ; `combined_effnet` garde les styles
   ensemble et laisse 20 BPM d'écart entre voisins.
+- L'espace se choisit par playlist dans `sco-mix.toml` : `features = "dj"` pour toutes, et
+  `features_by_playlist = { "Ma petite playlist" = "combined_effnet" }` pour les exceptions.
 - N'ont rien apporté (mesuré, puis retiré) : la part des basses sous 120 Hz, des médiums et des aigus,
   la présence de voix, de tonalité et la « dansabilité » (têtes Discogs-EffNet), l'énergie et la densité
   d'attaques : à tous les poids, ils diluent tempo et tonalité sans gain mesurable. Les features faites
