@@ -3,7 +3,7 @@
     sco-mix [-p "Playlist"] <commande>   (défaut : la première de `playlists` dans sco-mix.toml)
 
     sco-mix fetch              lire la playlist dans Music Assistant
-    sco-mix analyze [--clap]   features librosa + embedding Discogs-EffNet (+ CLAP)
+    sco-mix analyze [--clap]   features librosa, Discogs-EffNet, tonalités S-KEY et EDMA (+ CLAP)
     sco-mix map                t-SNE, UMAP, clusters → out/map.html
     sco-mix routes             réseau de routes → data/playlists/<slug>/route_table.json, out/<slug>/roads.js
     sco-mix push [--addon]     table de routes (et add-on) → machine Home Assistant
@@ -30,9 +30,10 @@ def main():
         from . import fetch
         fetch.main(rest)
     elif cmd == "analyze":
-        from . import features, effnet
+        from . import features, effnet, keys
         features.main()
         effnet.main()
+        keys.main()
         if "--clap" in rest:
             from . import clap
             clap.main()

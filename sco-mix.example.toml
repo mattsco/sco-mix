@@ -16,7 +16,9 @@ audio_root = "~/Music"
 # Sans Music Assistant : analyser simplement un dossier
 # audio_dir = "~/Music/Ma playlist"
 
-features = "combined_effnet"
+# Espace de la carte : "dj" (défaut, voisins que Smart Fades peut mixer longuement : tempo, tonalité
+# S-KEY, Discogs-EffNet) ou "combined_effnet" (voisins qui se ressemblent, sans contrainte de mix)
+features = "dj"
 
 # Machine Home Assistant (accès ssh, ex. add-on « Advanced SSH ») qui fait tourner l'add-on suiveur
 ha_ssh = "root@192.168.1.10"

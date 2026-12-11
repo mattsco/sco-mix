@@ -19,7 +19,7 @@ class Config:
     playlists: list[str]        # toutes les playlists cartographiées
     audio_root: Path | None     # dossier local où le chemin d'un morceau du fournisseur fichiers existe aussi
     audio_dir: Path | None      # sans Music Assistant : dossier de fichiers audio à analyser
-    features: str               # espace de la carte : combined_effnet, effnet, handcrafted, clap, combined
+    features: str               # espace de la carte : dj, combined_effnet, effnet, handcrafted, clap, combined
     ha_ssh: str              # ssh de la machine Home Assistant, ex. root@192.168.1.10
     ha_share: str            # dossier de l'add-on sur cette machine, vu depuis ssh
 
@@ -60,7 +60,7 @@ def load() -> Config:
         playlists=playlists,
         audio_root=_path(raw.get("audio_root")),
         audio_dir=_path(raw.get("audio_dir")),
-        features=raw.get("features", "combined_effnet"),
+        features=raw.get("features", "dj"),
         ha_ssh=raw.get("ha_ssh", raw.get("green_ssh", "")),
         ha_share=raw.get("ha_share", raw.get("green_share", "/share/sco-mix")),
     )

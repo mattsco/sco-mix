@@ -153,7 +153,10 @@ def main(argv=None):
     clusters = json.loads(re.search(r'"clusters": (\{.*?\}\}), "features"', html).group(1))
     df = pd.read_csv(OUT / f"clusters_{features}.csv")
     Y = df[["tsne_x", "tsne_y"]].to_numpy()
-    tempo, cam = df["tempo"].to_numpy(), df["camelot"].tolist()
+    tempo = df["tempo"].to_numpy()
+    # tonalité S-KEY (celle de Smart Fades, keys.py) si elle est calculée, sinon Krumhansl
+    skey = "skey_camelot" in df and df["skey_camelot"].notna().all()
+    cam = df["skey_camelot" if skey else "camelot"].tolist()
 
     D, adj = tree(Y)
     nn = np.median(np.sort(D, axis=1)[:, 1])  # distance médiane au plus proche voisin
@@ -183,7 +186,10 @@ def main(argv=None):
     covered = len({v for r in roads for v in r["nodes"]})
     print(f"{features} · {len(roads)} routes · {covered}/{len(df)} morceaux couverts · tailles {sizes[:8]}…{sizes[-3:]}")
     print(f"pas (en distances au plus proche voisin) : médiane {np.median(hops):.2f}, p95 {np.percentile(hops, 95):.2f}, max {hops.max():.2f}")
-    print(f"écart de tempo médian {np.median(dt):.1f} BPM · tonalités compatibles {ok.mean():.2f}")
+    rel = np.array([abs(np.log(tempo[a] / tempo[b])) for r in roads for a, b in zip(r["nodes"], r["nodes"][1:])])
+    print(f"écart de tempo médian {np.median(dt):.1f} BPM, à 2,5 % ou moins {np.mean(rel <= np.log(1.025)):.2f}"
+          f" · tonalités compatibles ({'S-KEY' if skey else 'Krumhansl'}) {ok.mean():.2f}"
+          f" · mix long de Smart Fades (≤ 8 % et compatibles) {np.mean((rel <= np.log(1.08)) & ok):.2f}")
 
     # table du suiveur : URI Music Assistant de chaque morceau (sinon son nom de fichier)
     uri = {}

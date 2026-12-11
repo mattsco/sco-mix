@@ -1,6 +1,6 @@
 """Carte 2D (t-SNE et UMAP) + clusters + page HTML (out/<slug>/map.html).
 
-    sco-mix map [--k 8] [--features combined_effnet|effnet|handcrafted|clap|combined]
+    sco-mix map [--k 8] [--features dj|combined_effnet|effnet|handcrafted|clap|combined]
 
 Le clustering se fait dans l'espace d'origine (réduit par PCA), pas sur les
 coordonnées t-SNE : t-SNE déforme les distances et les densités, ses « îlots »
@@ -39,7 +39,15 @@ GROUPS = {
 }
 
 
-FEATURES = ["combined", "clap", "handcrafted", "effnet", "combined_effnet"]
+FEATURES = ["combined", "clap", "handcrafted", "effnet", "combined_effnet", "dj"]
+
+# Espace « dj » : deux voisins doivent pouvoir se mixer longuement dans Smart Fades, qui ne fait un
+# mix long que si les tempos sont à moins de 8 % et les tonalités compatibles sur la roue Camelot
+# (lues par S-KEY, voir keys.py). Trois blocs : EffNet (PCA 30, norme quadratique moyenne 1), tempo,
+# tonalité. Poids choisis avec `sco-mix eval` sur les deux playlists (voir le README).
+DJ_TEMPO = 0.4   # distance ajoutée par 2,5 % d'écart de tempo (ce qu'un DJ tolère pour un fondu propre)
+DJ_KEY = 1.0     # rayon de la roue Camelot : ±1 case = 0,52, cases opposées = 2
+DJ_MODE = 0.52   # A ↔ B (relative majeure / mineure, même numéro) : autant que ±1 case
 # Pour nommer un cluster, on ne garde que les styles Discogs qui pèsent dans la playlist :
 # centrer-réduire un style quasi absent (Polka, Grindcore…) ferait ressortir du bruit.
 N_STYLES = 60
@@ -74,6 +82,12 @@ def load() -> pd.DataFrame:
     df["key_sin"] = np.sin(2 * np.pi * num / 12)
     df["key_cos"] = np.cos(2 * np.pi * num / 12)
     df["log_tempo"] = np.log2(df["tempo"])
+    if (DATA / "keys.parquet").exists():   # tonalité S-KEY (celle de Smart Fades) et EDMA, keys.py
+        k = pd.read_parquet(DATA / "keys.parquet")
+        if set(df["file"]) <= set(k["file"]):
+            df = df.merge(k[["file", "skey", "skey_camelot", "skey_p", "edma_camelot"]], on="file")
+        else:
+            print("tonalités S-KEY ignorées : pas calculées pour toute la playlist (sco-mix analyze)")
     df["year"] = pd.to_numeric(df["date"].str[:4], errors="coerce")
     return df.reset_index(drop=True)
 
@@ -92,6 +106,23 @@ def embedding_matrix(df, col, n=30):
     return x / np.linalg.norm(x, axis=1, keepdims=True).mean()
 
 
+def camelot_xyz(camelots, mode=DJ_MODE):
+    """Case Camelot → point : numéro sur un cercle de rayon 1, lettre (A mineur, B majeur) sur un axe."""
+    c = pd.Series(camelots).reset_index(drop=True)
+    th = 2 * np.pi * c.str[:-1].astype(int).to_numpy() / 12
+    minor = (c.str[-1] == "A").to_numpy(float)
+    return np.stack([np.cos(th), np.sin(th), mode * (minor - 0.5)], axis=1)
+
+
+def dj_matrix(df):
+    if "skey_camelot" not in df:
+        raise SystemExit("espace dj : tonalités S-KEY absentes, lance d'abord `sco-mix analyze` (même -p).")
+    emb = embedding_matrix(df, "effnet")
+    emb = emb / np.sqrt((emb**2).sum(1).mean())
+    t = np.log2(df["tempo"].to_numpy()) / np.log2(1.025)   # en tolérances de 2,5 %
+    return np.hstack([emb, DJ_TEMPO * (t - np.median(t))[:, None], DJ_KEY * camelot_xyz(df["skey_camelot"])])
+
+
 def clap_matrix(df, n=30):
     return embedding_matrix(df, "clap", n)
 
@@ -101,12 +132,25 @@ def build_features(df, which):
         return handcrafted_matrix(df)
     if which in ("clap", "effnet"):
         return embedding_matrix(df, which)
+    if which == "dj":
+        return dj_matrix(df)
     # même poids total pour les deux blocs
     hc = handcrafted_matrix(df)
     emb = embedding_matrix(df, "effnet" if which == "combined_effnet" else "clap")
     hc = hc / np.sqrt((hc**2).sum(1).mean())
     emb = emb / np.sqrt((emb**2).sum(1).mean())
     return np.hstack([hc, emb])
+
+
+def reduce(X):
+    """PCA à 30 dimensions : l'espace des voisins, des clusters et de t-SNE."""
+    return PCA(n_components=min(30, X.shape[1]), random_state=0).fit_transform(X)
+
+
+def tsne_xy(Xp):
+    n = len(Xp)  # petites playlists : la perplexité doit rester sous n
+    return TSNE(n_components=2, perplexity=min(30, max(5, (n - 1) // 3)), init="pca", learning_rate="auto",
+                random_state=0).fit_transform(Xp)
 
 
 def style_zscores(df):
@@ -161,7 +205,7 @@ def main(argv=None):
     X = build_features(df, args.features)
     print(f"{len(df)} morceaux, {X.shape[1]} dimensions ({args.features})")
 
-    Xp = PCA(n_components=min(30, X.shape[1]), random_state=0).fit_transform(X)
+    Xp = reduce(X)
     args.k = min(args.k, max(2, len(df) // 10))  # petites playlists : ~10 morceaux par cluster en moyenne
     for k in range(4, min(17, len(df) // 3), 2):
         lab = AgglomerativeClustering(n_clusters=k, linkage="ward").fit_predict(Xp)
@@ -169,8 +213,7 @@ def main(argv=None):
     labels = AgglomerativeClustering(n_clusters=args.k, linkage="ward").fit_predict(Xp)
 
     n = len(df)  # petites playlists : la perplexité et le voisinage doivent rester sous n
-    tsne = TSNE(n_components=2, perplexity=min(30, max(5, (n - 1) // 3)), init="pca", learning_rate="auto",
-                random_state=0).fit_transform(Xp)
+    tsne = tsne_xy(Xp)
     um = umap.UMAP(n_neighbors=min(15, n - 1), min_dist=0.15, random_state=0).fit_transform(Xp)
 
     info = name_clusters(df, labels)
@@ -183,9 +226,24 @@ def main(argv=None):
     df["umap_x"], df["umap_y"] = um.T
     keep = ["file", "title", "artist", "genre", "year", "tempo", "key", "camelot", "key_minor",
             "cluster", "tsne_x", "tsne_y", "umap_x", "umap_y"]
+    keep += [c for c in ("skey", "skey_camelot") if c in df]
     df[keep].to_csv(OUT / f"clusters_{args.features}.csv", index=False)
 
     write_html(df, info, args.features)
+
+
+def key_label(r):
+    """Tonalité affichée : celle de S-KEY (lue par Smart Fades) si elle est calculée, sinon Krumhansl."""
+    if isinstance(getattr(r, "skey", None), str):
+        note, mode = r.skey.split()
+        return f"{note} {'min' if mode == 'minor' else 'maj'} ({r.skey_camelot})"
+    return f"{r.key} ({r.camelot})"
+
+
+def key_minor(r):
+    if isinstance(getattr(r, "skey", None), str):
+        return int(r.skey.endswith("minor"))
+    return int(r.key_minor)
 
 
 def write_html(df, info, which):
@@ -202,7 +260,7 @@ def write_html(df, info, which):
         {
             "f": str(paths.get(r.file, r.file)), "t": r.title, "a": r.artist, "g": r.genre,
             "y": None if pd.isna(r.year) else int(r.year), "bpm": round(r.tempo, 1),
-            "key": f"{r.key} ({r.camelot})", "m": int(r.key_minor), "c": int(r.cluster),
+            "key": key_label(r), "m": key_minor(r), "c": int(r.cluster),
             "tx": round(r.tsne_x, 3), "ty": round(r.tsne_y, 3), "ux": round(r.umap_x, 3), "uy": round(r.umap_y, 3),
             "st": top3[k],
         }

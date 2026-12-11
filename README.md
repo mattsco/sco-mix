@@ -33,7 +33,7 @@ uv run sco-mix push --addon           # la première fois : copier aussi l'add-o
 
 # ou pas à pas, pour une playlist (-p, sinon la première de la liste)
 uv run sco-mix -p "Ma playlist" fetch     # lit la playlist dans Music Assistant → data/playlists/<slug>/tracks.parquet
-uv run sco-mix -p "Ma playlist" analyze   # features librosa + Discogs-EffNet (≈ 2 s par morceau ; --clap en plus)
+uv run sco-mix -p "Ma playlist" analyze   # librosa, Discogs-EffNet, tonalités S-KEY et EDMA (≈ 3 s par morceau ; --clap en plus)
 uv run sco-mix -p "Ma playlist" map       # t-SNE, UMAP, clusters → out/<slug>/map.html
 uv run sco-mix -p "Ma playlist" routes    # réseau de routes → data/playlists/<slug>/route_table.json
 uv run sco-mix -p "Ma playlist" simulate  # soirées simulées : pas, sauts hors route, variété
@@ -74,6 +74,12 @@ ni l'outro, souvent une boucle de batterie seule en musique électronique.
   à reconnaître 400 styles Discogs (Deep House, Minimal, Dub Techno…), et score de chaque style.
   Le front-end vient du paquet `essentia` (`TensorflowInputMusiCNN`) ; le modèle est téléchargé au
   premier lancement dans `models/`.
+- **Tonalité de Smart Fades** (`scomix/keys.py`) : Smart Fades lit la tonalité avec **S-KEY** (Deezer,
+  ICASSP 2025, MIT), et ne fait un mix long que si les deux tonalités sont compatibles. Le même réseau
+  tourne ici, avec les poids de Music Assistant 2.10.15 (identiques à 10⁻⁶ près sur 40 morceaux), et
+  Essentia `KeyExtractor(profileType="edma")` donne un deuxième avis indépendant. Sur la playlist de
+  test, S-KEY et EDMA tombent sur la même case Camelot pour 70 % des morceaux, S-KEY et la tonalité
+  Krumhansl de librosa pour 47 % seulement.
 - **CLAP** (`laion/larger_clap_music`, option `--clap`) : embedding audio-texte, plus faible ici.
 
 **Tempo.** `librosa.feature.tempo` sort des valeurs crantées (117,5 / 123,0 / 129,2), et
@@ -82,25 +88,56 @@ macOS arm64. Le tempo est estimé par autocorrélation de l'enveloppe d'attaques
 affinée sur ses 8 premiers multiples. Contre les BPM de Deezer : 96 % à moins de 2 %, écart médian
 0,12 BPM ; le reste est surtout de la drum & bass (ambiguïté 2:3).
 
-### Quel espace pour « deux morceaux proches se ressemblent » ?
+### Quel espace pour que deux voisins s'enchaînent ?
 
-`sco-mix eval` mesure, sur les 5 plus proches voisins de chaque morceau d'une playlist de 689 morceaux
-de musique électronique :
+Smart Fades fait un **mix long** quand les tempos sont à 8 % ou moins et les tonalités compatibles sur
+la roue Camelot (même case, ±1 dans la même lettre, relative majeure / mineure), selon S-KEY. Au-delà
+de 8 %, il fait un fondu court. Un DJ, lui, veut 2,5 % au plus. L'espace **`dj`** (défaut) est construit
+pour ça :
 
-| Espace | Écart de tempo médian | Tonalités compatibles | Même artiste | Même style Discogs dominant | Silhouette (k = 8) |
-|---|---|---|---|---|---|
-| hasard | 4,8 BPM | 0,19 | 0,003 | 0,14 | — |
-| features faites main | 3,4 BPM | 0,74 | 0,013 | 0,22 | 0,052 |
-| CLAP | 4,1 BPM | 0,22 | 0,005 | 0,17 | 0,082 |
-| Discogs-EffNet | **2,0 BPM** | 0,18 | 0,021 | **0,46** | 0,062 |
-| faites main + CLAP | 3,7 BPM | 0,55 | 0,010 | 0,21 | 0,046 |
-| **faites main + EffNet** (défaut) | 2,1 BPM | 0,48 | **0,023** | 0,39 | 0,035 |
+- Discogs-EffNet, l'embedding de 1280 dimensions (pas les 400 scores de styles), PCA 30, norme
+  quadratique moyenne 1 ;
+- le tempo en log, à raison de 0,4 par tranche de 2,5 % d'écart ;
+- la tonalité S-KEY sur la roue Camelot : cercle de rayon 1 (±1 case = 0,52), la lettre sur un troisième
+  axe avec le même écart, pour qu'une relative majeure / mineure coûte autant que ±1 case.
 
-- EffNet bat CLAP sur tous les critères indépendants du modèle (tempo, artiste).
-- EffNet ignore la tonalité (au niveau du hasard) ; seules les features faites main la captent.
-  Les combiner garde presque le tempo d'EffNet et la moitié des voisins en tonalité compatible.
-- La silhouette reste basse partout : une playlist homogène ne se coupe pas en groupes nets, ce sont
-  des tranches d'un continuum. Ce qui compte, c'est la qualité des voisinages, d'où les routes.
+`sco-mix eval` le mesure sur les 5 plus proches voisins et sur les **pas des routes** (t-SNE, arbre
+couvrant, routes repliées : ce que le suiveur fait jouer). « Camelot EDMA » contrôle avec un détecteur
+indépendant qu'on rapproche des tonalités vraiment compatibles, pas seulement de l'avis de S-KEY.
+« Enchaînement » = 0,4 × tempo ≤ 2,5 % + 0,4 × Camelot S-KEY + 0,2 × même famille de style.
+
+Pas des routes, playlist de test (689 morceaux, surtout deep house, house, techno, minimal) :
+
+| Espace | Écart de tempo médian | Tempo ≤ 2,5 % | Camelot S-KEY | Camelot EDMA | Même famille | Même artiste | Mix long | Enchaînement |
+|---|---|---|---|---|---|---|---|---|
+| hasard | 4,8 BPM | 0,39 | 0,22 | 0,20 | 0,36 | 0,003 | 0,17 | 0,32 |
+| features faites main | 3,7 BPM | 0,46 | 0,51 | 0,48 | 0,46 | 0,019 | 0,42 | 0,48 |
+| Discogs-EffNet | 2,1 BPM | 0,63 | 0,25 | 0,21 | **0,71** | **0,028** | 0,23 | 0,49 |
+| faites main + EffNet (ancien défaut) | 2,7 BPM | 0,58 | 0,36 | 0,33 | 0,66 | 0,022 | 0,33 | 0,51 |
+| **dj** | **1,1 BPM** | **0,89** | **0,92** | **0,65** | 0,61 | 0,017 | **0,92** | **0,84** |
+
+Playlist de 53 morceaux pop, jazz, soul (tempos de 85 à 178 BPM) :
+
+| Espace | Écart de tempo médian | Tempo ≤ 2,5 % | Camelot S-KEY | Camelot EDMA | Même famille | Même artiste | Mix long | Enchaînement |
+|---|---|---|---|---|---|---|---|---|
+| hasard | 22,8 BPM | 0,08 | 0,22 | 0,21 | 0,25 | 0,007 | 0,06 | 0,17 |
+| faites main + EffNet | 19,8 BPM | 0,10 | 0,29 | 0,33 | **0,58** | 0,038 | 0,06 | 0,27 |
+| **dj** | **2,2 BPM** | **0,65** | **0,42** | 0,33 | 0,35 | 0,019 | **0,42** | **0,50** |
+
+- Sur la playlist électronique, 92 % des pas de route deviennent des mix longs, contre 33 %. Le contrôle
+  EDMA double (0,33 → 0,65) : le gain harmonique est réel. On perd un peu de cohérence de style
+  (0,66 → 0,61, le hasard est à 0,36) et d'artistes partagés.
+- Sur une petite playlist variée, on ne peut pas tout avoir : `dj` aligne les tempos et double les mix
+  longs, mais met côte à côte du jazz et de la pop de même tempo ; `combined_effnet` garde les styles
+  ensemble et laisse 20 BPM d'écart entre voisins.
+- N'ont rien apporté (mesuré, puis retiré) : la part des basses sous 120 Hz, des médiums et des aigus,
+  la présence de voix, de tonalité et la « dansabilité » (têtes Discogs-EffNet), l'énergie et la densité
+  d'attaques : à tous les poids, ils diluent tempo et tonalité sans gain mesurable. Les features faites
+  main (MFCC, contraste…) non plus. Les 400 scores de styles EffNet au lieu de l'embedding gagnent en
+  famille, mais c'est circulaire (les familles en sont tirées) et on perd en tempo et en artistes.
+  Pondérer la tonalité par la confiance du détecteur fait baisser les deux scores Camelot.
+- EffNet seul ignore la tonalité (au niveau du hasard) ; la tonalité Krumhansl de librosa, elle, est
+  contredite par S-KEY une fois sur deux : optimiser la carte sur elle n'aidait guère Smart Fades.
 
 ### Carte et clusters
 
