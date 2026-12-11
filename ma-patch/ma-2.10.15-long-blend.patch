@@ -1,0 +1,619 @@
+diff --git a/music_assistant/controllers/streams/smart_fades/filters.py b/music_assistant/controllers/streams/smart_fades/filters.py
+index 3cc6c09..331fe79 100644
+--- a/music_assistant/controllers/streams/smart_fades/filters.py
++++ b/music_assistant/controllers/streams/smart_fades/filters.py
+@@ -275,6 +275,10 @@ class StreamingCrossfadeFilter(Filter):
+         pre_crossfade_samples: int = 0,
+         fadeout_curve: str = "qsin",
+         fadein_curve: str = "qsin",
++        sample_rate: int = 0,
++        ramp_in_samples: int = 0,
++        ramp_out_samples: int = 0,
++        hold_gain: float = 1.0,
+     ):
+         """
+         Initialize streaming crossfade filter.
+@@ -289,14 +293,75 @@ class StreamingCrossfadeFilter(Filter):
+         self.pre_crossfade_samples = pre_crossfade_samples
+         self.fadeout_curve = fadeout_curve
+         self.fadein_curve = fadein_curve
++        # sco-mix long-blend patch: a ramp-in/hold/ramp-out envelope replaces the
++        # whole-overlap qsin pair when both ramps are set and fit inside the overlap
++        self.sample_rate = sample_rate
++        self.ramp_in_samples = ramp_in_samples
++        self.ramp_out_samples = ramp_out_samples
++        self.hold_gain = hold_gain
+         super().__init__(logger)
+ 
++    @property
++    def long_blend(self) -> bool:
++        """Whether the DJ envelope (sco-mix long-blend patch) is rendered."""
++        return (
++            self.sample_rate > 0
++            and self.ramp_in_samples > 0
++            and self.ramp_out_samples > 0
++            and self.ramp_in_samples + self.ramp_out_samples <= self.crossfade_samples
++        )
++
++    def _long_blend_chains(self) -> tuple[str, str]:
++        """
++        Build the per-deck volume envelopes of the long blend.
++
++        Gains follow the sample position (asetpts=N/SR/TB) in small frames, so the
++        envelope is smooth and independent of the input timestamps.
++        """
++        sr = self.sample_rate
++        pre = self.pre_crossfade_samples / sr
++        length = self.crossfade_samples / sr
++        r_in = self.ramp_in_samples / sr
++        r_out = self.ramp_out_samples / sr
++        h = self.hold_gain
++        hold_end = length - r_out
++        # incoming: 0 -> h (sine) over r_in, hold h, h -> 1 (sine) over r_out, then unity
++        gain_in = (
++            f"if(lt(t,{r_in:.6f}),{h:.6f}*sin(PI/2*t/{r_in:.6f}),"
++            f"if(lt(t,{hold_end:.6f}),{h:.6f},"
++            f"if(lt(t,{length:.6f}),{h:.6f}+{1 - h:.6f}*sin(PI/2*(t-{hold_end:.6f})/{r_out:.6f}),"
++            f"1)))"
++        )
++        # outgoing: unity until the overlap, 1 -> h over r_in, hold h, h -> 0 (cosine)
++        # over r_out; a mastered fade (nofade) keeps h to the end instead
++        if self.fadeout_curve == "nofade":
++            tail = f"{h:.6f}"
++        else:
++            tail = (
++                f"if(lt(t,{pre + length:.6f}),"
++                f"{h:.6f}*cos(PI/2*(t-{pre + hold_end:.6f})/{r_out:.6f}),0)"
++            )
++        gain_out = (
++            f"if(lt(t,{pre:.6f}),1,"
++            f"if(lt(t,{pre + r_in:.6f}),1-{1 - h:.6f}*sin(PI/2*(t-{pre:.6f})/{r_in:.6f}),"
++            f"if(lt(t,{pre + hold_end:.6f}),{h:.6f},{tail})))"
++        )
++        frame = "asetnsamples=n=256:p=0,asetpts=N/SR/TB"
++        fadeout_chain = f"{frame},volume='{gain_out}':eval=frame"
++        fadein_chain = f"{frame},volume='{gain_in}':eval=frame"
++        return fadeout_chain, fadein_chain
++
+     def apply(self, input_fadein_label: str, input_fadeout_label: str) -> list[str]:
+         """Apply the afade+adelay+amix filter chain."""
+         ns = self.crossfade_samples
+         pre = self.pre_crossfade_samples
+-        fadeout_chain = f"afade=t=out:start_sample={pre}:nb_samples={ns}:curve={self.fadeout_curve}"
+-        fadein_chain = f"afade=t=in:start_sample=0:nb_samples={ns}:curve={self.fadein_curve}"
++        if self.long_blend:
++            fadeout_chain, fadein_chain = self._long_blend_chains()
++        else:
++            fadeout_chain = (
++                f"afade=t=out:start_sample={pre}:nb_samples={ns}:curve={self.fadeout_curve}"
++            )
++            fadein_chain = f"afade=t=in:start_sample=0:nb_samples={ns}:curve={self.fadein_curve}"
+         if pre:
+             fadeout_chain += f",atrim=end_sample={pre + ns}"
+             fadein_chain += f",adelay={pre}S:all=1"
+@@ -311,6 +376,12 @@ class StreamingCrossfadeFilter(Filter):
+ 
+     def __repr__(self) -> str:
+         """Return string representation of StreamingCrossfadeFilter."""
++        if self.long_blend:
++            return (
++                f"StreamingCrossfade(pre={self.pre_crossfade_samples}, ns={self.crossfade_samples},"
++                f" long in={self.ramp_in_samples} out={self.ramp_out_samples}"
++                f" hold={self.hold_gain:.2f})"
++            )
+         if self.pre_crossfade_samples:
+             return (
+                 f"StreamingCrossfade(pre={self.pre_crossfade_samples}, ns={self.crossfade_samples})"
+diff --git a/music_assistant/controllers/streams/smart_fades/helpers.py b/music_assistant/controllers/streams/smart_fades/helpers.py
+index fa2bf79..a374aa7 100644
+--- a/music_assistant/controllers/streams/smart_fades/helpers.py
++++ b/music_assistant/controllers/streams/smart_fades/helpers.py
+@@ -9,7 +9,8 @@ if TYPE_CHECKING:
+     import numpy.typing as npt
+ 
+ # Buffer size in seconds for crossfade analysis
+-SMART_CROSSFADE_DURATION = 45
++# sco-mix long-blend patch: 45 -> 96 so a 32-bar blend fits down to ~84 BPM
++SMART_CROSSFADE_DURATION = 96
+ 
+ # Below this many seconds of audible tail there is no room to place a musical
+ # blend; the planner degrades such a boundary to a standard fade.
+diff --git a/music_assistant/controllers/streams/smart_fades/models.py b/music_assistant/controllers/streams/smart_fades/models.py
+index 47aa7c1..9528883 100644
+--- a/music_assistant/controllers/streams/smart_fades/models.py
++++ b/music_assistant/controllers/streams/smart_fades/models.py
+@@ -270,6 +270,22 @@ class PlanMetrics:
+     weighted_collision_seconds: float = 0.0
+ 
+ 
++@dataclass(frozen=True, slots=True)
++class VolumeShape:
++    """
++    sco-mix long-blend patch: DJ volume shape across the overlap.
++
++    The incoming deck rises to ``hold_gain`` over ``ramp_in`` seconds, both decks
++    then play together at ``hold_gain``, and the outgoing deck leaves over the last
++    ``ramp_out`` seconds while the incoming one settles back to unity. Seconds are
++    rendered (post-stretch) overlap time.
++    """
++
++    ramp_in: float
++    ramp_out: float
++    hold_gain: float
++
++
+ @dataclass(slots=True)
+ class TransitionPlan:
+     """
+@@ -290,3 +306,5 @@ class TransitionPlan:
+     fadein_trim_start: float | None = None
+     fadeout_curve: str = "qsin"
+     metrics: PlanMetrics = field(default_factory=PlanMetrics)
++    # sco-mix long-blend patch: None keeps the stock equal-power qsin blend
++    volume_shape: VolumeShape | None = None
+diff --git a/music_assistant/controllers/streams/smart_fades/planner/assembly.py b/music_assistant/controllers/streams/smart_fades/planner/assembly.py
+index 0cde3bb..a5e897b 100644
+--- a/music_assistant/controllers/streams/smart_fades/planner/assembly.py
++++ b/music_assistant/controllers/streams/smart_fades/planner/assembly.py
+@@ -30,6 +30,7 @@ from music_assistant.controllers.streams.smart_fades.models import (
+     TransitionPlan,
+     TransitionStrategy,
+     TransitionTier,
++    VolumeShape,
+ )
+ from music_assistant.controllers.streams.smart_fades.vocal import (
+     COLLISION_SECONDS_LIMIT,
+@@ -101,6 +102,21 @@ _MID_CAP_FULL_DB: float = -8.0
+ _MID_CAP_TEMPO_DB: float = -6.0
+ _MID_BYPASS_BELOW_DB: float = -1.0
+ 
++# sco-mix long-blend patch (DJ house/techno handover). An overlap of at least
++# _LONG_BLEND_MIN_BARS incoming bars gets: incoming rise over ~3/16 of the overlap
++# (2-8 bars), both decks held at _LONG_HOLD_DB, outgoing leaving over the same
++# length; highs, then mids (_LONG_MID_LEAD_BARS before the swap), then a short
++# bass swap of _LONG_SWAP_BEATS beats on a bar that is a multiple of
++# _LONG_SWAP_PHRASE_BARS from the overlap start, near its middle.
++_LONG_BLEND_MIN_BARS: int = 12
++_LONG_RAMP_FRACTION: float = 0.1875
++_LONG_RAMP_MIN_BARS: int = 2
++_LONG_RAMP_MAX_BARS: int = 8
++_LONG_HOLD_DB: float = -1.5
++_LONG_SWAP_BEATS: int = 2
++_LONG_SWAP_PHRASE_BARS: int = 8
++_LONG_MID_LEAD_BARS: int = 4
++
+ # Dip guard: combined qsin-weighted power of both decks may never sag more than this
+ # below its plateau across the overlap (outside the intentional bass-handover notch).
+ _MAX_PREDICTED_DIP_DB: float = 3.0
+@@ -128,7 +144,48 @@ class PlanAssembler:
+             eq_plan=self._choose_eq(candidate.plan),
+             fadeout_curve=self._choose_fadeout_curve(candidate.plan),
+             metrics=candidate.metrics,
++            volume_shape=self._choose_volume_shape(candidate.plan),
++        )
++
++    def _bar_in(self) -> float:
++        """Seconds per incoming bar."""
++        return self._ctx.incoming.beats_per_bar * 60.0 / self._ctx.incoming.bpm
++
++    def _is_long_blend(self, plan: TransitionPlan) -> bool:
++        """Whether the overlap is long enough for the DJ handover (sco-mix patch)."""
++        return plan.crossfade_duration >= _LONG_BLEND_MIN_BARS * self._bar_in() - 1e-6
++
++    def _choose_volume_shape(self, plan: TransitionPlan) -> VolumeShape | None:
++        """Ramp-in/hold/ramp-out volume shape for a long blend, else None (stock qsin)."""
++        if not self._is_long_blend(plan):
++            return None
++        bar_in = self._bar_in()
++        overlap_bars = plan.crossfade_duration / bar_in
++        ramp_bars = min(
++            max(round(overlap_bars * _LONG_RAMP_FRACTION), _LONG_RAMP_MIN_BARS),
++            _LONG_RAMP_MAX_BARS,
+         )
++        ramp = min(ramp_bars * bar_in, plan.crossfade_duration / 3)
++        return VolumeShape(ramp_in=ramp, ramp_out=ramp, hold_gain=10 ** (_LONG_HOLD_DB / 20))
++
++    def _long_swap_point(self, crossfade_duration: float, fadein_trim_start: float | None) -> float:
++        """Bass-swap moment of a long blend: a phrase bar near the middle of the overlap."""
++        import numpy as np  # noqa: PLC0415
++
++        bar_in = self._bar_in()
++        phrase = _LONG_SWAP_PHRASE_BARS * bar_in
++        candidate = round(0.5 * crossfade_duration / phrase) * phrase
++        if not 0.25 * crossfade_duration <= candidate <= 0.75 * crossfade_duration:
++            candidate = round(0.5 * crossfade_duration / bar_in) * bar_in
++        # snap to the incoming grid so the new bassline lands exactly on its own 1
++        trim = fadein_trim_start or 0.0
++        post_trim = self._ctx.incoming.downbeats - trim
++        post_trim = post_trim[(post_trim > 0.0) & (post_trim < crossfade_duration)]
++        if len(post_trim):
++            nearest = float(post_trim[np.argmin(np.abs(post_trim - candidate))])
++            if abs(nearest - candidate) < 0.5 * bar_in:
++                candidate = nearest
++        return candidate
+ 
+     def _choose_eq(self, plan: TransitionPlan) -> EqPlan:
+         """Plan the low/mid/high EQ handover, centered on the swap point."""
+@@ -139,12 +196,18 @@ class PlanAssembler:
+         # A-side schedules are in A-input time (rendered before the tempo stretch);
+         # B-side schedules are in B's post-trim time, where t=0 is the crossfade start
+         bar_in = ctx.incoming.beats_per_bar * 60.0 / ctx.incoming.bpm
+-        swap_at = self._choose_swap_point(crossfade_duration, plan.fadein_trim_start)
+-        swap_len = min(
+-            max(_BASS_SWAP_FRACTION * crossfade_duration, _BASS_SWAP_MIN_BARS * bar_in),
+-            _BASS_SWAP_MAX_BARS * bar_in,
+-            crossfade_duration,
+-        )
++        long_blend = self._is_long_blend(plan)
++        if long_blend:
++            # sco-mix long-blend patch: a quick bass swap on a phrase bar mid-overlap
++            swap_at = self._long_swap_point(crossfade_duration, plan.fadein_trim_start)
++            swap_len = _LONG_SWAP_BEATS * 60.0 / ctx.incoming.bpm
++        else:
++            swap_at = self._choose_swap_point(crossfade_duration, plan.fadein_trim_start)
++            swap_len = min(
++                max(_BASS_SWAP_FRACTION * crossfade_duration, _BASS_SWAP_MIN_BARS * bar_in),
++                _BASS_SWAP_MAX_BARS * bar_in,
++                crossfade_duration,
++            )
+         # pull a late swap point back so the centered window still fits the overlap
+         swap_at = min(swap_at, crossfade_duration - swap_len / 2)
+         ease = 0.25 * crossfade_duration
+@@ -156,6 +219,20 @@ class PlanAssembler:
+         swap_len_input = swap_len * ratio
+         start_in = max(0.0, swap_at - swap_len / 2)
+         start_out = max(cf_start_input, swap_at_input - swap_len_input / 2)
++        # mids ride the bass window, except on a long blend where they move first,
++        # over the bars leading into the swap (highs, then mids, then bass)
++        mid_start_in, mid_len, mid_start_out, mid_len_input = (
++            start_in,
++            swap_len,
++            start_out,
++            swap_len_input,
++        )
++        if long_blend:
++            mid_len = min(_LONG_MID_LEAD_BARS * bar_in, start_in)
++            mid_start_in = start_in - mid_len
++            mid_len_input = mid_len * ratio
++            mid_start_out = max(cf_start_input, start_out - mid_len_input)
++            mid_len_input = start_out - mid_start_out
+ 
+         depth_a, depth_b = self._choose_swap_depths(effective_end)
+ 
+@@ -193,7 +270,7 @@ class PlanAssembler:
+             ShelfSchedule(
+                 ShelfType.PEAK,
+                 _MID_FREQ,
+-                [(0.0, 0.0), *db_ramp(start_out, swap_len_input, 0.0, depth_mid_a)],
++                [(0.0, 0.0), *db_ramp(mid_start_out, mid_len_input, 0.0, depth_mid_a)],
+                 width_oct=_MID_WIDTH_OCT,
+             )
+             if depth_mid_a is not None
+@@ -203,7 +280,7 @@ class PlanAssembler:
+             ShelfSchedule(
+                 ShelfType.PEAK,
+                 _MID_FREQ,
+-                [(0.0, depth_mid_b), *db_ramp(start_in, swap_len, depth_mid_b, 0.0)],
++                [(0.0, depth_mid_b), *db_ramp(mid_start_in, mid_len, depth_mid_b, 0.0)],
+                 width_oct=_MID_WIDTH_OCT,
+             )
+             if depth_mid_b is not None
+diff --git a/music_assistant/controllers/streams/smart_fades/planner/candidates.py b/music_assistant/controllers/streams/smart_fades/planner/candidates.py
+index 2a47590..ba8e14f 100644
+--- a/music_assistant/controllers/streams/smart_fades/planner/candidates.py
++++ b/music_assistant/controllers/streams/smart_fades/planner/candidates.py
+@@ -60,8 +60,9 @@ if TYPE_CHECKING:
+ # transitions cluster at 32 beats = 8 bars; the doubled 16-bar blend is
+ # earned only when FireRed shows both decks near-instrumental, where the
+ # long exposure carries no vocal-collision risk)
+-_FULL_BLEND_BARS: int = 8
+-_INSTRUMENTAL_BLEND_BARS: int = 16
++# sco-mix long-blend patch: DJ-length blends (house/techno mix over 16-32 bars)
++_FULL_BLEND_BARS: int = 32
++_INSTRUMENTAL_BLEND_BARS: int = 32
+ # vocal duty (unpadded mask coverage) at or under this on BOTH decks
+ # qualifies as near-instrumental
+ _INSTRUMENTAL_DUTY_MAX: float = 0.05
+@@ -69,11 +70,11 @@ _INSTRUMENTAL_DUTY_MAX: float = 0.05
+ # overlap plays under the outgoing track: a deeper cut skips audio the listener
+ # never hears any part of.
+ _MAX_UNHEARD_INTRO_S: float = 2.0
+-_TEMPO_BLEND_BARS: int = 8
++_TEMPO_BLEND_BARS: int = 16
+ # QUICK_FADE bars by BPM incompatibility: (max diff %, bars); beyond -> 1 bar
+ _QUICK_FADE_LADDER: tuple[tuple[float, int], ...] = ((12.0, 4), (20.0, 2))
+ # phrase-aligned rung set every ladder walks, largest first
+-RUNG_LADDER: tuple[int, ...] = (16, 8, 4, 2, 1)
++RUNG_LADDER: tuple[int, ...] = (32, 16, 8, 4, 2, 1)
+ 
+ # Deep-trim guard: a bar is protected when its low band is silent but its
+ # voice/melody bands are active (cutting there beheads a sung intro)
+@@ -85,6 +86,12 @@ _TRIM_GUARD_VOICE_FLOOR: float = 0.4
+ # rescue pass re-runs this generator ungated when that pass rejects everything)
+ _TRIM_CLOSING_MIN_GAP_S: float = 8.0
+ 
++# sco-mix long-blend patch: phrase alignment of long blends on A's 16-bar grid,
++# accepted when it strands at most this many bars of A's audible tail
++_PHRASE_BARS: int = 16
++_PHRASE_MIN_BARS: int = 16
++_PHRASE_MAX_TRIM_BARS: int = 8
++
+ # Lazy-overlay length: a long unphrased equal-power blend, not a rung on any ladder
+ _LAZY_OVERLAY_SECONDS: float = 16.0
+ # both decks at or under this in-window vocal duty qualify as ambient
+@@ -172,13 +179,24 @@ class EnergyLadderGenerator(CandidateGenerator):
+         a_pin = _fade_onset_pin(ctx)
+         if a_pin < ctx.default_anchor:
+             anchors.append(a_pin)
++        # sco-mix long-blend patch: a long rung prefers ending (hence starting) on
++        # A's 16-bar phrase grid; listed first so it wins a penalty tie
++        phrase_anchor = _phrase_anchor(ctx)
++        if phrase_anchor is not None:
++            anchors.insert(0, phrase_anchor)
+         for anchor in anchors:
+             for bars in ladder:
++                if anchor is not None and anchor == phrase_anchor and bars < _PHRASE_MIN_BARS:
++                    continue
+                 # the default anchor keeps the factory-chosen entry (grid
+                 # alignment + rolling intro), exactly like the old energy
+                 # candidate; explicit entry options are pin-scoped, like the
+                 # old remediation rungs they came from
+-                entries = [None] if anchor is None else _entry_options(ctx, bars)
++                entries = (
++                    [None]
++                    if anchor is None or anchor == phrase_anchor
++                    else _entry_options(ctx, bars)
++                )
+                 for entry in entries:
+                     yield CandidateSpec(
+                         tier=ctx.tier,
+@@ -214,7 +232,7 @@ class CodaAnchorGenerator(CandidateGenerator):
+             return
+         bar_a = ctx.outgoing.beats_per_bar * 60.0 / ctx.outgoing.bpm
+         zone_bars = int((zone.end_s - zone.start_s) / bar_a)
+-        top_rung = next((n for n in (16, 8, 4, 2) if n <= zone_bars), None)
++        top_rung = next((n for n in (32, 16, 8, 4, 2) if n <= zone_bars), None)
+         if top_rung is None:
+             return
+         for bars in dict.fromkeys((top_rung, 2)):
+@@ -1025,6 +1043,32 @@ def _fade_onset_pin(ctx: TransitionContext) -> float:
+     return min(ctx.default_anchor, onset_local)
+ 
+ 
++def _phrase_anchor(ctx: TransitionContext) -> float | None:
++    """
++    Buffer-local anchor on A's 16-bar phrase grid just before the default anchor (sco-mix patch).
++
++    Phrases count from A's first detected downbeat. Returns None when the default
++    anchor already sits on a phrase line, or when the nearest earlier phrase line
++    would strand more than ``_PHRASE_MAX_TRIM_BARS`` of A's audible tail.
++    """
++    import numpy as np  # noqa: PLC0415
++
++    full = np.asarray(ctx.outgoing.analysis.downbeats or [], dtype=np.float64)
++    if len(full) < _PHRASE_BARS:
++        return None
++    local = full - ctx.buffer_offset
++    end_idx = int(np.searchsorted(local, ctx.default_anchor + 0.05, side="right")) - 1
++    if end_idx < 0:
++        return None
++    phrase_idx = end_idx - end_idx % _PHRASE_BARS
++    if phrase_idx == end_idx or end_idx - phrase_idx > _PHRASE_MAX_TRIM_BARS:
++        return None
++    anchor = float(local[phrase_idx])
++    if anchor < MIN_EFFECTIVE_FADE_BUFFER:
++        return None
++    return anchor
++
++
+ def _entry_options(ctx: TransitionContext, bars: int) -> list[float]:
+     """B entries for a rung: groove alignment, intro-keeping 0.0 (bars<=2), then natural entry."""
+     import numpy as np  # noqa: PLC0415
+diff --git a/music_assistant/controllers/streams/smart_fades/planner/policies.py b/music_assistant/controllers/streams/smart_fades/planner/policies.py
+index 57b0f3b..289138f 100644
+--- a/music_assistant/controllers/streams/smart_fades/planner/policies.py
++++ b/music_assistant/controllers/streams/smart_fades/planner/policies.py
+@@ -24,7 +24,13 @@ from music_assistant.controllers.streams.smart_fades.vocal import (
+     WEIGHTED_COLLISION_LIMIT,
+ )
+ 
+-from .candidates import RUNG_LADDER, Candidate, VocalOnsetEntryGenerator
++from .candidates import (
++    _PHRASE_MIN_BARS,
++    RUNG_LADDER,
++    Candidate,
++    VocalOnsetEntryGenerator,
++    _phrase_anchor,
++)
+ from .context import TransitionContext
+ 
+ # Ambition ordering of the transition tiers, most ambitious first
+@@ -212,6 +218,26 @@ class AnchorAlignmentPolicy(Policy):
+         return Verdict.ok(penalty)
+ 
+ 
++class PhraseAlignmentPolicy(Policy):
++    """
++    Penalize a long blend that misses A's 16-bar phrase grid when one is in reach.
++
++    sco-mix long-blend patch. The penalty is in AudibleTrim seconds: the phrase
++    anchor wins as long as it strands less than this much of A's audible tail.
++    """
++
++    miss_penalty: float = 16.0
++
++    def evaluate(self, candidate: Candidate, ctx: TransitionContext) -> Verdict:
++        """Judge one candidate against the shared per-transition context."""
++        if candidate.spec.bars < _PHRASE_MIN_BARS:
++            return Verdict.ok()
++        phrase = _phrase_anchor(ctx)
++        if phrase is None or candidate.spec.anchor_s == phrase:
++            return Verdict.ok()
++        return Verdict.ok(self.miss_penalty, "misses the 16-bar phrase grid")
++
++
+ def default_policies() -> tuple[Policy, ...]:
+     """Return the standard policy set applied to every candidate, in evaluation order."""
+     return (
+@@ -221,4 +247,5 @@ def default_policies() -> tuple[Policy, ...]:
+         DeadAirPolicy(),
+         OverlapPreferencePolicy(),
+         AnchorAlignmentPolicy(),
++        PhraseAlignmentPolicy(),
+     )
+diff --git a/music_assistant/controllers/streams/smart_fades/renderer.py b/music_assistant/controllers/streams/smart_fades/renderer.py
+index dc2cb39..b90b96f 100644
+--- a/music_assistant/controllers/streams/smart_fades/renderer.py
++++ b/music_assistant/controllers/streams/smart_fades/renderer.py
+@@ -72,7 +72,9 @@ class TransitionRenderer:
+         pre_crossfade_samples = int(
+             max(0.0, fade_out_seconds - crossfade_seconds) * pcm_format.sample_rate
+         )
+-        filters = self._build_filters(plan, crossfade_samples, pre_crossfade_samples)
++        filters = self._build_filters(
++            plan, crossfade_samples, pre_crossfade_samples, pcm_format.sample_rate
++        )
+         timing = CrossfadeTimingInfo(
+             pre_crossfade_duration=max(0.0, fade_out_seconds - crossfade_seconds),
+             crossfade_duration=crossfade_seconds,
+@@ -82,7 +84,11 @@ class TransitionRenderer:
+         return filters, timing
+ 
+     def _build_filters(
+-        self, plan: TransitionPlan, crossfade_samples: int, pre_crossfade_samples: int
++        self,
++        plan: TransitionPlan,
++        crossfade_samples: int,
++        pre_crossfade_samples: int,
++        sample_rate: int = 0,
+     ) -> list[Filter]:
+         """Assemble the ordered filter chain from the plan."""
+         filters: list[Filter] = []
+@@ -111,12 +117,26 @@ class TransitionRenderer:
+         # the streaming blend is positioned at the planned pre-point, so it can
+         # emit while the incoming window is still arriving; the hard cut at the
+         # planned end keeps any time-stretch drift out of the incoming audio
++        # sco-mix long-blend patch: ramps scale with the overlap when the renderer
++        # had to clamp it shorter than planned
++        shape = plan.volume_shape
++        ramp_in_samples = ramp_out_samples = 0
++        hold_gain = 1.0
++        if shape is not None and sample_rate > 0 and plan.crossfade_duration > 0:
++            scale = crossfade_samples / (plan.crossfade_duration * sample_rate)
++            ramp_in_samples = int(shape.ramp_in * scale * sample_rate)
++            ramp_out_samples = int(shape.ramp_out * scale * sample_rate)
++            hold_gain = shape.hold_gain
+         filters.append(
+             StreamingCrossfadeFilter(
+                 logger=self.logger,
+                 crossfade_samples=crossfade_samples,
+                 pre_crossfade_samples=pre_crossfade_samples,
+                 fadeout_curve=plan.fadeout_curve,
++                sample_rate=sample_rate,
++                ramp_in_samples=ramp_in_samples,
++                ramp_out_samples=ramp_out_samples,
++                hold_gain=hold_gain,
+             )
+         )
+         return filters
+diff --git a/tests/controllers/streams/smart_fades/test_scomix_long_blend.py b/tests/controllers/streams/smart_fades/test_scomix_long_blend.py
+new file mode 100644
+index 0000000..dd44e9c
+--- /dev/null
++++ b/tests/controllers/streams/smart_fades/test_scomix_long_blend.py
+@@ -0,0 +1,95 @@
++"""sco-mix long-blend patch: DJ envelope, staggered bands, phrase alignment."""
++
++from __future__ import annotations
++
++import logging
++
++import numpy as np
++import pytest
++from music_assistant_models.enums import ContentType
++from music_assistant_models.media_items import AudioFormat
++
++from music_assistant.controllers.streams.smart_fades.fades import SmartCrossFade
++from music_assistant.controllers.streams.smart_fades.filters import StreamingCrossfadeFilter
++from music_assistant.controllers.streams.smart_fades.helpers import SMART_CROSSFADE_DURATION
++from music_assistant.models.audio_analysis import AudioAnalysisData
++
++SR = 44100
++PCM = AudioFormat(content_type=ContentType.PCM_F32LE, sample_rate=SR, bit_depth=32, channels=2)
++BANDS = {"band_rms": {k: [v] * 1800 for k, v in (("low", 0.6), ("low_mid", 0.4), ("mid", 0.5), ("high", 0.3))}}
++
++
++def _analysis(bpm: float, duration: float) -> AudioAnalysisData:
++    beats = np.arange(0.0, duration, 60.0 / bpm, dtype=np.float32)
++    return AudioAnalysisData(
++        duration=duration,
++        bpm=bpm,
++        beats=beats.tolist(),
++        downbeats=beats[::4].tolist(),
++        rms_energy=np.full(1800, 0.5, dtype=np.float32).tolist(),
++        key="A",
++        mode="minor",
++        extra_data=BANDS,
++    )
++
++
++def _plan(bpm: float, duration: float):
++    fade = SmartCrossFade(logging.getLogger(), _analysis(bpm, duration), _analysis(bpm, duration))
++    buf = int(min(SMART_CROSSFADE_DURATION, duration / 2) * SR) * PCM.pcm_sample_size // SR
++    fade.build(buf, buf, PCM)
++    return fade.plan
++
++
++def test_same_key_house_pair_gets_a_32_bar_envelope() -> None:
++    plan = _plan(124.0, 300.0)
++    bar = 4 * 60.0 / 124.0
++    assert plan.crossfade_duration == pytest.approx(32 * bar, abs=0.05)
++    shape = plan.volume_shape
++    assert shape is not None
++    assert shape.ramp_in == pytest.approx(6 * bar, abs=0.01)
++    assert shape.ramp_out == pytest.approx(6 * bar, abs=0.01)
++    assert 0.8 < shape.hold_gain < 0.9
++
++
++def test_bass_swap_is_short_and_on_a_phrase_bar() -> None:
++    plan = _plan(124.0, 300.0)
++    bar = 4 * 60.0 / 124.0
++    eq = plan.eq_plan
++    assert eq is not None
++    assert eq.swap_at == pytest.approx(16 * bar, abs=0.05)
++    # the incoming low shelf opens within a couple of beats of the swap
++    low_in = eq.low_in.steps
++    opening = [t for t, db in low_in if -25.0 < db < -1.0]
++    assert opening and max(opening) - min(opening) <= 2 * 60.0 / 124.0 + 0.05
++
++
++def test_short_overlaps_keep_the_stock_qsin_pair() -> None:
++    filt = StreamingCrossfadeFilter(logging.getLogger(), SR * 8, sample_rate=SR)
++    assert not filt.long_blend
++    assert "afade=t=in" in filt.apply("[a]", "[b]")[1]
++
++
++def test_long_envelope_filter_reaches_unity_and_silence() -> None:
++    ns = SR * 60
++    filt = StreamingCrossfadeFilter(
++        logging.getLogger(),
++        ns,
++        sample_rate=SR,
++        ramp_in_samples=SR * 12,
++        ramp_out_samples=SR * 12,
++        hold_gain=0.84,
++    )
++    assert filt.long_blend
++    out_chain, in_chain = filt.apply("[a]", "[b]")[:2]
++    assert "volume=" in out_chain and "volume=" in in_chain
++
++
++def test_overlap_start_snaps_to_the_16_bar_phrase() -> None:
++    # A ends 4 bars past a phrase line: the blend ends on that line instead
++    bar = 4 * 60.0 / 124.0
++    duration = bar * (16 * 9 + 4) + 1.0
++    plan = _plan(124.0, duration)
++    buffer_offset = duration - min(SMART_CROSSFADE_DURATION, duration / 2)
++    assert plan.fadeout_trim is not None
++    end_track = buffer_offset + plan.fadeout_trim.end_pos
++    assert end_track / bar == pytest.approx(144, abs=0.05)

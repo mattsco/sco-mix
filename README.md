@@ -170,6 +170,35 @@ fichier par morceau (le WiiM gère le « gapless ») et cuit le fondu dans le fl
 entendu un blanc au changement. Piste testée : le flux continu (`flow_mode` du lecteur, via
 `config/players/save`), où le fondu se fait dans un flux unique. Le jeu de test sert à trancher.
 
+### Transitions longues : patch local de Music Assistant
+
+Le Smart Fade de Music Assistant 2.10.15 mixe sur 8 mesures au plus (16 entre deux morceaux sans voix),
+avec un fondu enchaîné continu : à l'oreille, une seconde de montée et quelques secondes ensemble.
+`ma-patch/` le rapproche d'un enchaînement de DJ house :
+
+- 32 mesures quand les tonalités s'accordent (16 avec étirement de tempo) ; tampon de 45 à 96 s ;
+- volume : B monte sur environ 3/16 du mix (6 mesures sur 32), les deux morceaux restent à −1,5 dB,
+  puis A sort sur la même durée ;
+- bandes en décalé : les aigus de B d'abord, ses médiums sur les 4 mesures avant l'échange, puis l'échange
+  des basses en 2 temps, sur une mesure multiple de 8 vers le milieu du mix ;
+- le mix finit (et commence) sur la grille de phrases de 16 mesures de A, si cela coupe au plus 8 mesures
+  de sa fin.
+
+Un mix plus court que 12 mesures garde le comportement d'origine. Mesuré hors ligne à 124 BPM : 62 s de
+mix, 12 s de montée, 38 s ensemble, 12 s de sortie.
+
+```bash
+export MA_DOCKER_SSH=root@homeassistant.local   # un SSH où « docker » répond
+ma-patch/smartfades.sh status
+ma-patch/smartfades.sh apply --restart           # sans --restart : fichiers en place, effet au prochain redémarrage
+ma-patch/smartfades.sh revert --restart
+```
+
+Le patch vit dans le conteneur de l'add-on : une mise à jour de Music Assistant, un redémarrage de
+l'add-on ou de la machine l'efface. `status` le dit ; `apply` le remet. Après une mise à jour, si le code
+a bougé, `apply` refuse sans rien toucher : il faut adapter le patch. Sous Home Assistant OS, `docker`
+n'est accessible que depuis l'add-on « Advanced SSH & Web Terminal », mode protection désactivé.
+
 ## La page
 
 `out/map.html` s'ouvre depuis le disque (Chrome) : carte t-SNE ou UMAP, couleur par cluster, tempo,
