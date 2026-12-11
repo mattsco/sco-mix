@@ -11,7 +11,8 @@ Choix du suivant, sans calcul lourd (la table vient de `sco-mix routes`) :
 - avancer sur la route vers le voisin pas encore joué ;
 - à une intersection, tirer au sort entre les branches pas encore jouées ;
 - au bout d'une route, sauter au morceau non joué le plus proche sur la carte ;
-- jamais deux fois le même morceau, jusqu'à ce que tout ait été joué.
+- jamais deux fois le même morceau : une fois tout joué, la file s'arrête comme d'habitude,
+  sauf en répétition « all » où l'on repart sur le réseau.
 
 Le morceau visé est déplacé s'il est plus loin dans la file (move_item), sinon ajouté en
 « next » (play_media option=next). « Déjà joué » = ce qui précède le morceau en cours
@@ -225,12 +226,13 @@ class Follower:
                 return
             if net.find((q.get("next_item") or {}).get("media_item") or {}) == chosen:
                 return
-            st["fixes"] = st.get("fixes", 0) + 1
             items = await self.call("player_queues/items", queue_id=qid, limit=10000, offset=0) or []
             ci = next((i for i, it in enumerate(items) if it["queue_item_id"] == st["item"]), None)
-            if ci is not None:
+            # l'évènement qui suit notre propre déplacement montre souvent l'ancien suivant : place()
+            # ne fait alors rien, et ça ne compte pas dans les 3 corrections
+            if ci is not None and await self.place(q, net, items, ci, chosen, quiet=True):
+                st["fixes"] = st.get("fixes", 0) + 1
                 log.info("%s : file modifiée, suivant remis en place", q.get("display_name"))
-                await self.place(q, net, items, ci, chosen)
             return
         st["item"] = cur_item.get("queue_item_id")
         st["chosen"], st["fixes"] = None, 0
@@ -256,7 +258,7 @@ class Follower:
         played = {net.find(it.get("media_item") or {}) for it in items[:ci + 1]} - {None}
         played.add(cur)
         nxt = net.choose(cur, played)
-        if nxt is None:                        # tout a été joué : on repart
+        if nxt is None and q.get("repeat_mode") == "all":   # tout a été joué : on repart
             nxt = net.choose(cur, {cur})
         if nxt is None:
             return
@@ -267,13 +269,14 @@ class Follower:
             return
         await self.place(q, net, items, ci, nxt)
 
-    async def place(self, q, net, items, ci, nxt):
-        """Met le morceau `nxt` juste après la position `ci` de la file."""
+    async def place(self, q, net, items, ci, nxt, quiet=False) -> bool:
+        """Met le morceau `nxt` juste après la position `ci` de la file ; dit si la file a changé."""
         qid, name = q["queue_id"], basename(net.uris[nxt])
         after = [i for i in range(ci + 1, len(items)) if net.find(items[i].get("media_item") or {}) == nxt]
         if after and after[0] == ci + 1:       # la file a déjà le bon suivant
-            log.info("%s : suivant = %s (déjà en place)", q.get("display_name"), name)
-            return
+            if not quiet:
+                log.info("%s : suivant = %s (déjà en place)", q.get("display_name"), name)
+            return False
         if after:                              # plus loin dans la file : on le remonte juste après le morceau en cours
             await self.call("player_queues/move_item", queue_id=qid,
                             queue_item_id=items[after[0]]["queue_item_id"], pos_shift=ci + 1 - after[0])
@@ -281,6 +284,7 @@ class Follower:
         else:                                  # absent après le morceau en cours (déjà passé, ou hors file)
             await self.call("player_queues/play_media", queue_id=qid, media=net.uris[nxt], option="next")
             log.info("%s : suivant = %s (ajouté)", q.get("display_name"), name)
+        return True
 
     async def run(self):
         while True:

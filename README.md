@@ -136,7 +136,11 @@ une radio ou une playlist non cartographiée n'est jamais touchée. Sur une file
 - il place ce morceau en « suivant » dans la file (déplacé s'il y est déjà, ajouté sinon), et le fondu
   enchaîné fait la transition ;
 - « déjà joué » se lit dans la file (ce qui précède le morceau en cours) : rien n'est perdu si l'add-on
-  redémarre, et « précédent » ne fait pas boucler.
+  redémarre, et « précédent » ne fait pas boucler ;
+- une fois tout joué, la file s'arrête comme une playlist ordinaire ; en répétition « all », il repart
+  sur le réseau ;
+- si la file est rebrassée juste après le lancement (un `shuffle_set` dans un réveil, par exemple), il
+  remet son suivant en place.
 
 **Smart Fades seulement sur les routes.** Dans Music Assistant 2.10, Smart Fades est un module d'analyse
 audio du serveur (beats, énergie, tonalité) qui rend le fondu enchaîné « intelligent » ; le fondu
