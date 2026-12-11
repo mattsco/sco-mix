@@ -59,6 +59,7 @@ class Network:
         self.index = {name: i for i, name in enumerate(t["files"])}
         self.xy = t["xy"]
         self.roads = t["roads"]
+        self.min_items = t.get("min_items")  # une petite playlist (jeu de test) peut abaisser le seuil de 20
         self.adj = defaultdict(set)
         self.on = defaultdict(list)          # morceau → [(route, position)]
         for r, road in enumerate(self.roads):
@@ -121,10 +122,10 @@ class Tables:
 
     def best(self, items, min_items, min_share):
         """La table qui couvre la file (au moins min_share de ses morceaux), ou None."""
-        if len(items) < min_items:
-            return None
         best, score = None, 0.0
         for net in self.nets.values():
+            if len(items) < (net.min_items or min_items):
+                continue
             share = sum(net.find(it.get("media_item") or {}) is not None for it in items) / len(items)
             if share > score:
                 best, score = net, share

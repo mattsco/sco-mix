@@ -11,6 +11,7 @@
     sco-mix simulate [--runs 5]  soirées simulées sur les routes : pas, sauts, variété
     sco-mix eval               comparer les espaces de features
     sco-mix all                fetch, analyze, map, routes, push, pour chaque playlist de `playlists`
+    sco-mix testkit gen|table  jeu de test synthétique pour écouter les transitions (voir scomix/testkit.py)
 """
 import sys
 
@@ -54,6 +55,9 @@ def main():
     elif cmd == "simulate":
         from . import simulate
         simulate.main(rest)
+    elif cmd == "testkit":
+        from . import testkit
+        testkit.main(rest)
     elif cmd == "eval":
         from . import eval as ev
         ev.main(rest)

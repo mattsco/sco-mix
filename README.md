@@ -154,6 +154,22 @@ morceau une fois, avec un pas médian de 1,6 fois la distance au plus proche voi
 à chaque bout de route (≈ 5 % des transitions). Deux soirées partant du même morceau n'ont que 2 % de
 morceaux à la même place sur les 50 premiers.
 
+### Écouter les transitions : le jeu de test
+
+Avec de vrais morceaux, une intro creuse empêche de juger le calage. `sco-mix testkit gen` fabrique huit
+morceaux synthétiques (grosse caisse sur chaque temps, clap, charleston, un accord tenu par morceau, rien de
+creux) qui visent chacun un cas du planificateur de Smart Fades : même tempo, 3 % d'écart (étirement),
+tonalités opposées, plus de 8 % d'écart (fondu court), passage de 44,1 à 96 kHz, morceaux sans analyse.
+Un blanc s'entend comme un accord qui s'interrompt, un beat mal calé comme un galop. Copier
+`out/testkit` dans la bibliothèque de Music Assistant, puis `sco-mix testkit table` et
+`sco-mix -p "sco-mix test" push` : la table indique `min_items: 8`, le suiveur prend donc la file en charge
+dès huit morceaux. Détails et liste des transitions : `scomix/testkit.py`.
+
+**Enceintes WiiM / LinkPlay (en cours de vérification).** En protocole natif, Music Assistant envoie un
+fichier par morceau (le WiiM gère le « gapless ») et cuit le fondu dans le flux de chaque morceau ; on y a
+entendu un blanc au changement. Piste testée : le flux continu (`flow_mode` du lecteur, via
+`config/players/save`), où le fondu se fait dans un flux unique. Le jeu de test sert à trancher.
+
 ## La page
 
 `out/map.html` s'ouvre depuis le disque (Chrome) : carte t-SNE ou UMAP, couleur par cluster, tempo,
