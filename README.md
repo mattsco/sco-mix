@@ -213,9 +213,10 @@ Le Smart Fade de Music Assistant 2.10.15 mixe sur 8 mesures au plus (16 entre de
 avec un fondu enchaîné continu : à l'oreille, une seconde de montée et quelques secondes ensemble.
 `ma-patch/` le rapproche d'un enchaînement de DJ house :
 
-- 32 mesures quand les tonalités s'accordent (16 avec étirement de tempo) ; tampon de 45 à 96 s ;
-- volume : B monte sur environ 3/16 du mix (6 mesures sur 32), les deux morceaux restent à −1,5 dB,
-  puis A sort sur la même durée ;
+- 32 mesures quand les tonalités s'accordent, 16 sinon (ou quand il faut beaucoup étirer le tempo) ;
+  tampon de 45 à 96 s ;
+- volume : B monte sur environ 12 s (4 à 8 mesures, au plus un tiers du mix), linéairement en dB depuis
+  −40 dB : on l'entend à peine au début. Les deux morceaux restent à −1,5 dB, puis A sort de la même façon ;
 - bandes en décalé : les aigus de B d'abord, ses médiums sur les 4 mesures avant l'échange, puis l'échange
   des basses en 2 temps, sur une mesure multiple de 8 vers le milieu du mix ;
 - le mix finit (et commence) sur la grille de phrases de 16 mesures de A, si cela coupe au plus 8 mesures

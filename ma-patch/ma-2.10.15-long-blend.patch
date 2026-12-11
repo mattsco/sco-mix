@@ -1,8 +1,19 @@
 diff --git a/music_assistant/controllers/streams/smart_fades/filters.py b/music_assistant/controllers/streams/smart_fades/filters.py
-index 3cc6c09..331fe79 100644
+index 3cc6c09..26438b1 100644
 --- a/music_assistant/controllers/streams/smart_fades/filters.py
 +++ b/music_assistant/controllers/streams/smart_fades/filters.py
-@@ -275,6 +275,10 @@ class StreamingCrossfadeFilter(Filter):
+@@ -247,6 +247,10 @@ class PeakFilter(Filter):
+         return f"Peak({self.frequency}Hz {self.stream_type} {gains})"
+ 
+ 
++# sco-mix long-blend patch: dB range of the long blend's entry/exit ramps
++_RAMP_RANGE_DB: float = 40.0
++
++
+ class StreamingCrossfadeFilter(Filter):
+     """
+     Crossfade that emits blended output while the fade-in input is still arriving.
+@@ -275,6 +279,10 @@ class StreamingCrossfadeFilter(Filter):
          pre_crossfade_samples: int = 0,
          fadeout_curve: str = "qsin",
          fadein_curve: str = "qsin",
@@ -13,7 +24,7 @@ index 3cc6c09..331fe79 100644
      ):
          """
          Initialize streaming crossfade filter.
-@@ -289,14 +293,75 @@ class StreamingCrossfadeFilter(Filter):
+@@ -289,14 +297,85 @@ class StreamingCrossfadeFilter(Filter):
          self.pre_crossfade_samples = pre_crossfade_samples
          self.fadeout_curve = fadeout_curve
          self.fadein_curve = fadein_curve
@@ -49,9 +60,19 @@ index 3cc6c09..331fe79 100644
 +        r_out = self.ramp_out_samples / sr
 +        h = self.hold_gain
 +        hold_end = length - r_out
-+        # incoming: 0 -> h (sine) over r_in, hold h, h -> 1 (sine) over r_out, then unity
++        # the entry and exit ramps are linear in dB over _RAMP_RANGE_DB (offset to
++        # reach true silence), so a deck creeps in barely audible instead of
++        # jumping to -10 dB within a second as a sine amplitude ramp does
++        floor = 10 ** (-_RAMP_RANGE_DB / 20)
++        span = 1 - floor
++
++        def db_ramp(x: str) -> str:
++            """Gain 0..1 for a 0..1 progress expression, linear in dB above silence."""
++            return f"((pow(10,{_RAMP_RANGE_DB / 20:.6f}*(({x})-1))-{floor:.8f})/{span:.8f})"
++
++        # incoming: 0 -> h (dB-linear) over r_in, hold h, h -> 1 (sine) over r_out, then unity
 +        gain_in = (
-+            f"if(lt(t,{r_in:.6f}),{h:.6f}*sin(PI/2*t/{r_in:.6f}),"
++            f"if(lt(t,{r_in:.6f}),{h:.6f}*{db_ramp(f't/{r_in:.6f}')},"
 +            f"if(lt(t,{hold_end:.6f}),{h:.6f},"
 +            f"if(lt(t,{length:.6f}),{h:.6f}+{1 - h:.6f}*sin(PI/2*(t-{hold_end:.6f})/{r_out:.6f}),"
 +            f"1)))"
@@ -63,7 +84,7 @@ index 3cc6c09..331fe79 100644
 +        else:
 +            tail = (
 +                f"if(lt(t,{pre + length:.6f}),"
-+                f"{h:.6f}*cos(PI/2*(t-{pre + hold_end:.6f})/{r_out:.6f}),0)"
++                f"{h:.6f}*{db_ramp(f'1-(t-{pre + hold_end:.6f})/{r_out:.6f}')},0)"
 +            )
 +        gain_out = (
 +            f"if(lt(t,{pre:.6f}),1,"
@@ -91,7 +112,7 @@ index 3cc6c09..331fe79 100644
          if pre:
              fadeout_chain += f",atrim=end_sample={pre + ns}"
              fadein_chain += f",adelay={pre}S:all=1"
-@@ -311,6 +376,12 @@ class StreamingCrossfadeFilter(Filter):
+@@ -311,6 +390,12 @@ class StreamingCrossfadeFilter(Filter):
  
      def __repr__(self) -> str:
          """Return string representation of StreamingCrossfadeFilter."""
@@ -152,7 +173,7 @@ index 47aa7c1..9528883 100644
 +    # sco-mix long-blend patch: None keeps the stock equal-power qsin blend
 +    volume_shape: VolumeShape | None = None
 diff --git a/music_assistant/controllers/streams/smart_fades/planner/assembly.py b/music_assistant/controllers/streams/smart_fades/planner/assembly.py
-index 0cde3bb..a5e897b 100644
+index 0cde3bb..e94fd2c 100644
 --- a/music_assistant/controllers/streams/smart_fades/planner/assembly.py
 +++ b/music_assistant/controllers/streams/smart_fades/planner/assembly.py
 @@ -30,6 +30,7 @@ from music_assistant.controllers.streams.smart_fades.models import (
@@ -168,14 +189,14 @@ index 0cde3bb..a5e897b 100644
  _MID_BYPASS_BELOW_DB: float = -1.0
  
 +# sco-mix long-blend patch (DJ house/techno handover). An overlap of at least
-+# _LONG_BLEND_MIN_BARS incoming bars gets: incoming rise over ~3/16 of the overlap
-+# (2-8 bars), both decks held at _LONG_HOLD_DB, outgoing leaving over the same
++# _LONG_BLEND_MIN_BARS incoming bars gets: incoming rise linear in dB over ~12 s
++# (4-8 bars, ~12 s, at most a third), both decks held at _LONG_HOLD_DB, outgoing leaving over the same
 +# length; highs, then mids (_LONG_MID_LEAD_BARS before the swap), then a short
 +# bass swap of _LONG_SWAP_BEATS beats on a bar that is a multiple of
 +# _LONG_SWAP_PHRASE_BARS from the overlap start, near its middle.
 +_LONG_BLEND_MIN_BARS: int = 12
-+_LONG_RAMP_FRACTION: float = 0.1875
-+_LONG_RAMP_MIN_BARS: int = 2
++_LONG_RAMP_SECONDS: float = 12.0
++_LONG_RAMP_MIN_BARS: int = 4
 +_LONG_RAMP_MAX_BARS: int = 8
 +_LONG_HOLD_DB: float = -1.5
 +_LONG_SWAP_BEATS: int = 2
@@ -185,7 +206,7 @@ index 0cde3bb..a5e897b 100644
  # Dip guard: combined qsin-weighted power of both decks may never sag more than this
  # below its plateau across the overlap (outside the intentional bass-handover notch).
  _MAX_PREDICTED_DIP_DB: float = 3.0
-@@ -128,7 +144,48 @@ class PlanAssembler:
+@@ -128,7 +144,50 @@ class PlanAssembler:
              eq_plan=self._choose_eq(candidate.plan),
              fadeout_curve=self._choose_fadeout_curve(candidate.plan),
              metrics=candidate.metrics,
@@ -206,11 +227,13 @@ index 0cde3bb..a5e897b 100644
 +            return None
 +        bar_in = self._bar_in()
 +        overlap_bars = plan.crossfade_duration / bar_in
++        # ~12 s each way (4-8 bars), never more than a third of the overlap
 +        ramp_bars = min(
-+            max(round(overlap_bars * _LONG_RAMP_FRACTION), _LONG_RAMP_MIN_BARS),
++            max(round(_LONG_RAMP_SECONDS / bar_in), _LONG_RAMP_MIN_BARS),
 +            _LONG_RAMP_MAX_BARS,
++            max(int(overlap_bars // 3), 1),
          )
-+        ramp = min(ramp_bars * bar_in, plan.crossfade_duration / 3)
++        ramp = ramp_bars * bar_in
 +        return VolumeShape(ramp_in=ramp, ramp_out=ramp, hold_gain=10 ** (_LONG_HOLD_DB / 20))
 +
 +    def _long_swap_point(self, crossfade_duration: float, fadein_trim_start: float | None) -> float:
@@ -234,7 +257,7 @@ index 0cde3bb..a5e897b 100644
  
      def _choose_eq(self, plan: TransitionPlan) -> EqPlan:
          """Plan the low/mid/high EQ handover, centered on the swap point."""
-@@ -139,12 +196,18 @@ class PlanAssembler:
+@@ -139,12 +198,18 @@ class PlanAssembler:
          # A-side schedules are in A-input time (rendered before the tempo stretch);
          # B-side schedules are in B's post-trim time, where t=0 is the crossfade start
          bar_in = ctx.incoming.beats_per_bar * 60.0 / ctx.incoming.bpm
@@ -259,7 +282,7 @@ index 0cde3bb..a5e897b 100644
          # pull a late swap point back so the centered window still fits the overlap
          swap_at = min(swap_at, crossfade_duration - swap_len / 2)
          ease = 0.25 * crossfade_duration
-@@ -156,6 +219,20 @@ class PlanAssembler:
+@@ -156,6 +221,20 @@ class PlanAssembler:
          swap_len_input = swap_len * ratio
          start_in = max(0.0, swap_at - swap_len / 2)
          start_out = max(cf_start_input, swap_at_input - swap_len_input / 2)
@@ -280,7 +303,7 @@ index 0cde3bb..a5e897b 100644
  
          depth_a, depth_b = self._choose_swap_depths(effective_end)
  
-@@ -193,7 +270,7 @@ class PlanAssembler:
+@@ -193,7 +272,7 @@ class PlanAssembler:
              ShelfSchedule(
                  ShelfType.PEAK,
                  _MID_FREQ,
@@ -289,7 +312,7 @@ index 0cde3bb..a5e897b 100644
                  width_oct=_MID_WIDTH_OCT,
              )
              if depth_mid_a is not None
-@@ -203,7 +280,7 @@ class PlanAssembler:
+@@ -203,7 +282,7 @@ class PlanAssembler:
              ShelfSchedule(
                  ShelfType.PEAK,
                  _MID_FREQ,
