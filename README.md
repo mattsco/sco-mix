@@ -233,7 +233,13 @@ avec un fondu enchaîné continu : à l'oreille, une seconde de montée et quelq
   dans les breaks : +1,3 % sur un morceau à 118 BPM, assez pour que les deux morceaux se décalent de
   plus d'un temps en une minute de mix. Contrôlé contre le tempo de l'audio (autocorrélation des
   attaques) sur 630 enchaînements d'une playlist de 689 morceaux : l'écart de tempo qui reste après
-  l'étirement dépasse 0,5 % dans 9 cas, contre 153 avec le BPM stocké.
+  l'étirement dépasse 0,5 % dans 9 cas, contre 153 avec le BPM stocké ;
+- dans les 96 s mixées de chaque morceau, les temps que l'analyse a égarés (intro calme, fill) sont remis
+  sur la ligne régulière que suit le reste de la fenêtre, si au moins 90 % des temps la suivent à 40 ms
+  près et que les mesures n'en deviennent pas moins régulières. Exemple : une intro de charleston placée
+  à 240 ms de la grille du morceau, et B entrait à presque une demi-pulsation de A. Sur 1378 fenêtres,
+  126 sont corrigées ; là où l'on entend une grosse caisse, les temps déplacés retombent dessus dans
+  27 fenêtres et s'en écartent dans 7.
 
 Un mix plus court que 12 mesures garde le comportement d'origine. Mesuré hors ligne à 124 BPM : 62 s de
 mix, 12 s de montée, 38 s ensemble, 12 s de sortie.

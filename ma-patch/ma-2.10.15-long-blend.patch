@@ -445,10 +445,10 @@ index 2a47590..5db495b 100644
      """B entries for a rung: groove alignment, intro-keeping 0.0 (bars<=2), then natural entry."""
      import numpy as np  # noqa: PLC0415
 diff --git a/music_assistant/controllers/streams/smart_fades/planner/context.py b/music_assistant/controllers/streams/smart_fades/planner/context.py
-index 1d7e0af..4aa9c77 100644
+index 1d7e0af..769d5b4 100644
 --- a/music_assistant/controllers/streams/smart_fades/planner/context.py
 +++ b/music_assistant/controllers/streams/smart_fades/planner/context.py
-@@ -170,9 +170,27 @@ def build_transition_context(
+@@ -170,25 +170,64 @@ def build_transition_context(
          if fade_in_analysis.downbeats is not None
          else incoming_beats
      )
@@ -470,14 +470,41 @@ index 1d7e0af..4aa9c77 100644
 +        incoming_bpm,
 +        fade_in_analysis.bpm,
 +    )
++    # Grid wobble in the mixed windows: the tracker loses the beat in sparse intros
++    # and outros (Beat This put a quiet hi-hat intro 240 ms off its own body grid,
++    # and the incoming track entered half a beat off). Re-lay the grid on the
++    # steady line the rest of the window follows.
++    head_beats, head_downbeats = steady_grid(
++        incoming_beats[incoming_beats <= SMART_CROSSFADE_DURATION],
++        incoming_downbeats[incoming_downbeats <= SMART_CROSSFADE_DURATION],
++        fade_in_analysis.beats_per_bar or 4,
++        incoming_bpm,
++    )
++    tail_from = fade_out_analysis.duration - SMART_CROSSFADE_DURATION
++    out_beats = np.asarray(fade_out_analysis.beats, dtype=np.float32)
++    out_downbeats = (
++        np.asarray(fade_out_analysis.downbeats, dtype=np.float32)
++        if fade_out_analysis.downbeats is not None
++        else np.array([], dtype=np.float32)
++    )
++    tail_beats, tail_downbeats = steady_grid(
++        out_beats[out_beats >= tail_from],
++        out_downbeats[out_downbeats >= tail_from],
++        fade_out_analysis.beats_per_bar or 4,
++        outgoing_bpm,
++    )
++    out_beats = np.concatenate([out_beats[out_beats < tail_from], tail_beats])
++    out_downbeats = np.concatenate([out_downbeats[out_downbeats < tail_from], tail_downbeats])
      incoming = Deck(
          analysis=fade_in_analysis,
 -        bpm=fade_in_analysis.bpm,
 +        bpm=incoming_bpm,
          # Only beats within the buffered head are usable for alignment decisions
-         beats=incoming_beats[incoming_beats <= SMART_CROSSFADE_DURATION],
-         downbeats=incoming_downbeats[incoming_downbeats <= SMART_CROSSFADE_DURATION],
-@@ -180,7 +198,7 @@ def build_transition_context(
+-        beats=incoming_beats[incoming_beats <= SMART_CROSSFADE_DURATION],
+-        downbeats=incoming_downbeats[incoming_downbeats <= SMART_CROSSFADE_DURATION],
++        beats=head_beats,
++        downbeats=head_downbeats,
+         beats_per_bar=fade_in_analysis.beats_per_bar or 4,
      )
      outgoing = Deck(
          analysis=fade_out_analysis,
@@ -485,11 +512,113 @@ index 1d7e0af..4aa9c77 100644
 +        bpm=outgoing_bpm,
          # Raw full-track grids; the shift to buffer-local coordinates happens
          # in _cue_outgoing_tail where the actual buffer length is known
-         beats=np.asarray(fade_out_analysis.beats, dtype=np.float32),
-@@ -594,6 +612,35 @@ def _tail_is_blendable(downbeats: npt.NDArray[np.float32]) -> bool:
+-        beats=np.asarray(fade_out_analysis.beats, dtype=np.float32),
+-        downbeats=(
+-            np.asarray(fade_out_analysis.downbeats, dtype=np.float32)
+-            if fade_out_analysis.downbeats is not None
+-            else np.array([], dtype=np.float32)
+-        ),
++        beats=out_beats,
++        downbeats=out_downbeats,
+         beats_per_bar=fade_out_analysis.beats_per_bar or 4,
+     )
+     outgoing_profile = build_band_profile(fade_out_analysis)
+@@ -594,6 +633,127 @@ def _tail_is_blendable(downbeats: npt.NDArray[np.float32]) -> bool:
      return float(np.std(np.diff(downbeats))) < 0.1
  
  
++def steady_grid(
++    beats: npt.NDArray[np.float32],
++    downbeats: npt.NDArray[np.float32],
++    beats_per_bar: int,
++    bpm: float,
++    tolerance: float = 0.04,
++    stray: float = 0.08,
++    min_share: float = 0.9,
++    max_loose_share: float = 0.05,
++) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.float32]]:
++    """
++    Put a window's stray beats back on its steady line (sco-mix long-blend patch).
++
++    Fits one straight line (constant tempo and phase) through the beats, dropping
++    outliers; ``bpm`` (the robust grid tempo) numbers the beats along it, since the
++    median inter-beat interval is quantised and too coarse over a 96 s window.
++    Acts only on a steady window: at least ``min_share`` of the beats within
++    ``tolerance`` of the line and at most ``max_loose_share`` loosely off it. Beats
++    more than ``stray`` off then take their line slot; downbeats follow the bar
++    phase most on-line downbeats agree on. Everything else is kept as is, and so
++    are beats cut off from the steady run by a beatless gap of over two bars, and
++    the whole window when the result would leave the bars less regular.
++    """
++    import numpy as np  # noqa: PLC0415
++
++    grid = np.asarray(beats, dtype=np.float64)
++    if len(grid) < 4 * beats_per_bar or not bpm or bpm <= 0:
++        return beats, downbeats
++    period = 60.0 / bpm
++    base = float(grid[len(grid) // 2])
++    idx = np.round((grid - base) / period)
++    keep = np.ones(len(grid), dtype=bool)
++    for _ in range(4):
++        slope, icept = np.polyfit(idx[keep], grid[keep], 1)
++        resid = grid - (icept + slope * idx)
++        keep = np.abs(resid) <= tolerance
++        if keep.sum() < 2:
++            return beats, downbeats
++    bad = np.abs(resid) > stray
++    if keep.mean() < min_share or (~keep & ~bad).mean() > max_loose_share or not bad.any():
++        return beats, downbeats
++    run_id = np.concatenate([[0], np.cumsum(np.diff(grid) > 2 * beats_per_bar * slope)])
++    main_run = int(np.argmax(np.bincount(run_id[keep])))
++    move = bad & (run_id == main_run)
++    if not move.any():
++        return beats, downbeats
++    # bar phase: the residue of on-line downbeats' slots, by majority
++    dgrid = np.asarray(downbeats, dtype=np.float64)
++    d_slots = np.round((dgrid - icept) / slope).astype(np.int64)
++    d_resid = dgrid - (icept + slope * d_slots)
++    d_on = np.abs(d_resid) <= tolerance
++    if d_on.sum() == 0:
++        return beats, downbeats
++    counts = np.bincount(np.mod(d_slots[d_on], beats_per_bar), minlength=beats_per_bar)
++    phase = int(np.argmax(counts))
++    if counts[phase] < 0.6 * d_on.sum():
++        return beats, downbeats
++    slots = np.round((grid - icept) / slope).astype(np.int64)
++    kept_slots = set(slots[~move].tolist())
++    moved_slots = sorted(set(slots[move].tolist()) - kept_slots)
++    run_slots = np.unique(slots[run_id == main_run])
++    # one-slot holes inside the run that a stray left behind are filled
++    holes = [
++        int(x) + 1
++        for x, y in zip(run_slots[:-1], run_slots[1:], strict=False)
++        if y - x == 2 and int(x) + 1 not in kept_slots
++    ]
++    new_slots = np.array(sorted(set(moved_slots) | set(holes)), dtype=np.int64)
++    new_beats = np.sort(np.concatenate([grid[~move], icept + slope * new_slots]))
++    # downbeats: each stray one is replaced by the nearest majority-phase slot
++    d_move = (np.abs(d_resid) > stray) & np.isin(d_slots, slots[move])
++    kept_down = dgrid[~d_move]
++    added: list[float] = []
++    for d in dgrid[d_move]:
++        slot = int(np.round((d - icept) / slope))
++        slot += (phase - slot) % beats_per_bar
++        if slot - (d - icept) / slope > beats_per_bar / 2:
++            slot -= beats_per_bar
++        line_t = icept + slope * slot
++        on_beat = new_beats[np.abs(new_beats - line_t) <= tolerance]
++        t = float(on_beat[0]) if len(on_beat) else float(line_t)
++        if not np.any(np.abs(kept_down - t) <= tolerance) and t not in added:
++            added.append(t)
++    new_downbeats = np.sort(np.concatenate([kept_down, np.asarray(added, dtype=np.float64)]))
++    # never leave the bars less regular than the tracker had them: an uneven
++    # result means the window holds a real phase jump the line cannot describe
++    if len(dgrid) > 2 and len(new_downbeats) > 2:
++        if float(np.std(np.diff(new_downbeats))) > float(np.std(np.diff(dgrid))) + 0.005:
++            return beats, downbeats
++    return new_beats.astype(np.float32), new_downbeats.astype(np.float32)
++
++
 +def grid_bpm(beats: npt.NDArray[np.float32], fallback: float, span: int = 16) -> float:
 +    """
 +    Tempo of a beat grid, robust to inserted or missed beats.
@@ -631,10 +760,10 @@ index dc2cb39..b90b96f 100644
          return filters
 diff --git a/tests/controllers/streams/smart_fades/test_scomix_long_blend.py b/tests/controllers/streams/smart_fades/test_scomix_long_blend.py
 new file mode 100644
-index 0000000..56cd398
+index 0000000..66704bb
 --- /dev/null
 +++ b/tests/controllers/streams/smart_fades/test_scomix_long_blend.py
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,154 @@
 +"""sco-mix long-blend patch: DJ envelope, staggered bands, phrase alignment."""
 +
 +from __future__ import annotations
@@ -753,3 +882,39 @@ index 0000000..56cd398
 +    grid = np.arange(0.0, 40.0, 0.1, dtype=np.float32)
 +    assert grid_bpm(grid, 120.0) == 120.0
 +    assert grid_bpm(grid[:10], 120.0) == 120.0
++
++
++def test_steady_grid_relays_a_wandering_intro() -> None:
++    """Intro beats off the body's line move onto it; downbeats keep the body's bar phase."""
++    import numpy as np  # noqa: PLC0415
++
++    from music_assistant.controllers.streams.smart_fades.planner.context import steady_grid
++
++    period = 60.0 / 122.0
++    line = 0.2 + period * np.arange(190)
++    beats = line.copy()
++    beats[:12] += 0.24  # tracker lost in a sparse intro
++    beats = np.round(beats / 0.02) * 0.02
++    downbeats = beats[::4].copy()
++    new_beats, new_downbeats = steady_grid(
++        beats.astype(np.float32), downbeats.astype(np.float32), 4, 122.0
++    )
++    assert len(new_beats) == len(line)
++    assert np.max(np.abs(new_beats - line)) < 0.02
++    assert abs(float(new_downbeats[0]) - 0.2) < 0.02
++    assert np.allclose(np.diff(new_downbeats), 4 * period, atol=0.02)
++
++
++def test_steady_grid_keeps_an_unsteady_window() -> None:
++    """A real tempo change leaves too few beats on one line: the grid is kept."""
++    import numpy as np  # noqa: PLC0415
++
++    from music_assistant.controllers.streams.smart_fades.planner.context import steady_grid
++
++    first = 60.0 / 120.0 * np.arange(80)
++    second = first[-1] + 60.0 / 126.0 * np.arange(1, 80)
++    beats = np.concatenate([first, second]).astype(np.float32)
++    downbeats = beats[::4].copy()
++    new_beats, new_downbeats = steady_grid(beats, downbeats, 4, 123.0)
++    assert new_beats is beats
++    assert new_downbeats is downbeats
