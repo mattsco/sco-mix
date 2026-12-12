@@ -225,8 +225,9 @@ avec un fondu enchaîné continu : à l'oreille, une seconde de montée et quelq
   −40 dB : on l'entend à peine au début. Les deux morceaux restent à −1,5 dB, puis A sort de la même façon ;
 - bandes en décalé : les aigus de B d'abord, ses médiums sur les 4 mesures avant l'échange, puis l'échange
   des basses en 2 temps, sur une mesure multiple de 8 vers le milieu du mix ;
-- le mix finit (et commence) sur la grille de phrases de 16 mesures de A, si cela coupe au plus 8 mesures
-  de sa fin ;
+- le mix finit (et commence) sur la grille de phrases de 16 mesures de A : la ligne suivante si A est
+  encore audible jusque-là (la fin « grosse caisse » de A s'arrête parfois une ou deux mesures avant),
+  sinon la précédente si cela coupe au plus 8 mesures de sa fin ;
 - l'étirement de tempo se règle sur un tempo lu de façon robuste sur la grille de temps (médiane des
   séries de 16 temps), et non sur le BPM stocké. Ce BPM est faussé quand l'analyse ajoute des temps
   dans les breaks : +1,3 % sur un morceau à 118 BPM, assez pour que les deux morceaux se décalent de

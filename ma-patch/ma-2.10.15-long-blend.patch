@@ -322,7 +322,7 @@ index 0cde3bb..e94fd2c 100644
              )
              if depth_mid_b is not None
 diff --git a/music_assistant/controllers/streams/smart_fades/planner/candidates.py b/music_assistant/controllers/streams/smart_fades/planner/candidates.py
-index 2a47590..ba8e14f 100644
+index 2a47590..5db495b 100644
 --- a/music_assistant/controllers/streams/smart_fades/planner/candidates.py
 +++ b/music_assistant/controllers/streams/smart_fades/planner/candidates.py
 @@ -60,8 +60,9 @@ if TYPE_CHECKING:
@@ -399,7 +399,7 @@ index 2a47590..ba8e14f 100644
          if top_rung is None:
              return
          for bars in dict.fromkeys((top_rung, 2)):
-@@ -1025,6 +1043,32 @@ def _fade_onset_pin(ctx: TransitionContext) -> float:
+@@ -1025,6 +1043,44 @@ def _fade_onset_pin(ctx: TransitionContext) -> float:
      return min(ctx.default_anchor, onset_local)
  
  
@@ -407,9 +407,12 @@ index 2a47590..ba8e14f 100644
 +    """
 +    Buffer-local anchor on A's 16-bar phrase grid just before the default anchor (sco-mix patch).
 +
-+    Phrases count from A's first detected downbeat. Returns None when the default
-+    anchor already sits on a phrase line, or when the nearest earlier phrase line
-+    would strand more than ``_PHRASE_MAX_TRIM_BARS`` of A's audible tail.
++    Phrases count from A's first detected downbeat. The next phrase line wins when
++    it still lies within A's full-band audible end (the default anchor folds in the
++    kick, so it can stop a bar or two short of a phrase line the music still
++    reaches); otherwise the nearest earlier line, unless it would strand more than
++    ``_PHRASE_MAX_TRIM_BARS`` of A's audible tail. Returns None when the default
++    anchor already sits on a phrase line or neither line qualifies.
 +    """
 +    import numpy as np  # noqa: PLC0415
 +
@@ -420,8 +423,17 @@ index 2a47590..ba8e14f 100644
 +    end_idx = int(np.searchsorted(local, ctx.default_anchor + 0.05, side="right")) - 1
 +    if end_idx < 0:
 +        return None
++    if end_idx % _PHRASE_BARS == 0:
++        return None
++    next_idx = end_idx - end_idx % _PHRASE_BARS + _PHRASE_BARS
++    audible_end = min(
++        ctx.mix_out_anchor if ctx.mix_out_anchor is not None else ctx.default_anchor,
++        ctx.audio_end,
++    )
++    if next_idx < len(local) and float(local[next_idx]) <= audible_end + 0.05:
++        return float(local[next_idx])
 +    phrase_idx = end_idx - end_idx % _PHRASE_BARS
-+    if phrase_idx == end_idx or end_idx - phrase_idx > _PHRASE_MAX_TRIM_BARS:
++    if end_idx - phrase_idx > _PHRASE_MAX_TRIM_BARS:
 +        return None
 +    anchor = float(local[phrase_idx])
 +    if anchor < MIN_EFFECTIVE_FADE_BUFFER:
