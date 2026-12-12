@@ -19,6 +19,8 @@
 # garde l'ancien code en mémoire jusqu'au prochain « docker restart ». De la musique
 # peut être en cours : redémarrer seulement quand c'est le bon moment.
 set -euo pipefail
+# tar de macOS : pas de fichiers AppleDouble (._*) dans le conteneur
+export COPYFILE_DISABLE=1
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PATCH_VERSION="2.10.15"
