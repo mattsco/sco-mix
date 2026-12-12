@@ -259,7 +259,14 @@ class Follower:
         self.tables.reload()
         items = await self.call("player_queues/items", queue_id=qid, limit=10000, offset=0) or []
         key = (len(items), items[0]["queue_item_id"] if items else None)
-        if key != st["items_key"]:             # file rechargée : est-ce une playlist cartographiée, et laquelle ?
+        # même file (même premier élément) qui a juste grandi, et le morceau en cours est sur la carte suivie :
+        # on garde cette carte, même si les ajouts font passer la file sous le seuil de 95 % d'une autre
+        same_queue = st["items_key"] is not None and st["items_key"][1] == key[1]
+        keep = st.get("net") if same_queue and st.get("routed") and st.get("net") and st["net"].find(media) is not None else None
+        if key != st["items_key"] and keep is not None:
+            st["items_key"] = key
+            log.info("%s : file de %d morceaux, la route continue sur « %s »", q.get("display_name"), len(items), keep.playlist)
+        elif key != st["items_key"]:           # file rechargée : est-ce une playlist cartographiée, et laquelle ?
             st["items_key"] = key
             st["net"] = self.tables.best(items, self.min_items, self.min_share)
             seeded = st["net"] is None and len(items) < self.min_items and self.tables.seed(items) is not None
