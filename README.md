@@ -170,8 +170,8 @@ une playlist cartographiée lancée par une automatisation (un réveil, par exem
 une radio ou une playlist non cartographiée n'est jamais touchée. **Lancer un seul morceau** d'une playlist
 cartographiée suffit aussi (depuis 0.2.6) : une courte file dont tous les morceaux sont dans une table est
 prise en charge, et la route continue à partir de ce morceau. Et si l'on lance (« lire maintenant ») un
-morceau d'une autre playlist cartographiée au milieu d'une file suivie, la route repart de lui, sur sa
-propre carte (0.2.7). Sur une file cartographiée :
+morceau d'une playlist cartographiée dans n'importe quelle file (le réveil, une radio, une file « hors
+carte »), la route repart de lui, sur sa propre carte, et ne retombe plus sur l'autre playlist (0.2.9). Sur une file cartographiée :
 
 - il avance sur la route vers le voisin pas encore joué ;
 - à une intersection, il **tire au sort** la branche, pour que deux soirées ne se ressemblent pas ;
@@ -226,7 +226,11 @@ avec un fondu enchaîné continu : à l'oreille, une seconde de montée et quelq
 - bandes en décalé : les aigus de B d'abord, ses médiums sur les 4 mesures avant l'échange, puis l'échange
   des basses en 2 temps, sur une mesure multiple de 8 vers le milieu du mix ;
 - le mix finit (et commence) sur la grille de phrases de 16 mesures de A, si cela coupe au plus 8 mesures
-  de sa fin.
+  de sa fin ;
+- l'étirement de tempo se règle sur un tempo lu de façon robuste sur la grille de temps (médiane des
+  séries de 16 temps), et non sur le BPM stocké. Ce BPM est faussé quand l'analyse ajoute des temps
+  dans les breaks : +1,3 % sur un morceau à 118 BPM, assez pour que les deux morceaux se décalent de
+  plus d'un temps en une minute de mix.
 
 Un mix plus court que 12 mesures garde le comportement d'origine. Mesuré hors ligne à 124 BPM : 62 s de
 mix, 12 s de montée, 38 s ensemble, 12 s de sortie.

@@ -277,10 +277,12 @@ class Follower:
                      (f"lancée depuis un morceau de « {st['net'].playlist} »" if seeded else
                       f"cartographiée (« {st['net'].playlist} »)") if st["routed"] else "hors carte, le suiveur s'abstient")
         net = st.get("net")
-        if net is not None and net.find(media) is None and self.tables.owner(media) is not None:
-            # un morceau d'une autre playlist cartographiée lancé au milieu de la file (« lire
-            # maintenant » l'insère) : la route repart de lui, sur sa propre carte
+        if (net is None or net.find(media) is None) and self.tables.owner(media) is not None:
+            # un morceau d'une playlist cartographiée joue dans une file qui n'est pas (ou plus) sur sa
+            # carte (« lire maintenant » l'insère dans la file en cours, qui peut être le réveil ou une
+            # radio) : la route repart de lui, sur sa propre carte. Ne jamais retomber sur une autre playlist.
             st["net"] = net = self.tables.owner(media)
+            st["routed"] = True
             log.info("%s : morceau de « %s » lancé dans la file, la route repart de lui", q.get("display_name"), net.playlist)
         await self.set_crossfade(q, st["routed"])
         cur = net.find(media) if net else None
