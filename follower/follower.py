@@ -132,6 +132,13 @@ class Tables:
                 best, score = net, share
         return best if score >= min_share else None
 
+    def owner(self, media_item):
+        """La table qui contient ce morceau (la plus grande s'il est dans plusieurs), ou None."""
+        for net in sorted(self.nets.values(), key=lambda n: -len(n.uris)):
+            if net.find(media_item) is not None:
+                return net
+        return None
+
     def seed(self, items):
         """Une courte file dont tous les morceaux sont dans une table (on a lancé un morceau) : cette table.
 
@@ -262,8 +269,13 @@ class Follower:
             log.info("%s : file de %d morceaux, %s", q.get("display_name"), len(items),
                      (f"lancée depuis un morceau de « {st['net'].playlist} »" if seeded else
                       f"cartographiée (« {st['net'].playlist} »)") if st["routed"] else "hors carte, le suiveur s'abstient")
-        await self.set_crossfade(q, st["routed"])
         net = st.get("net")
+        if net is not None and net.find(media) is None and self.tables.owner(media) is not None:
+            # un morceau d'une autre playlist cartographiée lancé au milieu de la file (« lire
+            # maintenant » l'insère) : la route repart de lui, sur sa propre carte
+            st["net"] = net = self.tables.owner(media)
+            log.info("%s : morceau de « %s » lancé dans la file, la route repart de lui", q.get("display_name"), net.playlist)
+        await self.set_crossfade(q, st["routed"])
         cur = net.find(media) if net else None
         if not st["routed"] or cur is None:
             return                             # autre playlist, radio, réveil… : on ne touche à rien
