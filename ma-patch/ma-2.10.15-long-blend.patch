@@ -432,6 +432,84 @@ index 2a47590..ba8e14f 100644
  def _entry_options(ctx: TransitionContext, bars: int) -> list[float]:
      """B entries for a rung: groove alignment, intro-keeping 0.0 (bars<=2), then natural entry."""
      import numpy as np  # noqa: PLC0415
+diff --git a/music_assistant/controllers/streams/smart_fades/planner/context.py b/music_assistant/controllers/streams/smart_fades/planner/context.py
+index 1d7e0af..4aa9c77 100644
+--- a/music_assistant/controllers/streams/smart_fades/planner/context.py
++++ b/music_assistant/controllers/streams/smart_fades/planner/context.py
+@@ -170,9 +170,27 @@ def build_transition_context(
+         if fade_in_analysis.downbeats is not None
+         else incoming_beats
+     )
++    # Tempo read off each whole beat grid, robustly: the stored overall BPM is pulled
++    # off by spurious beats the tracker inserts in fills (+1.3% on a 118 BPM track
++    # measured), and a stretch ratio built on it drifts the decks apart all blend
++    # long. Whole-track rather than overlap-window: a 96 s window can be an intro
++    # where the grid itself wanders (measured against onset autocorrelation on 74
++    # windows, the whole grid was off by >0.5% 5 times, the window 8, stored BPM 19).
++    incoming_bpm = grid_bpm(incoming_beats, fade_in_analysis.bpm)
++    outgoing_bpm = grid_bpm(
++        np.asarray(fade_out_analysis.beats, dtype=np.float32), fade_out_analysis.bpm
++    )
++    logger.log(
++        VERBOSE_LOG_LEVEL,
++        "tempo from beat grids: out %.2f (stored %.2f), in %.2f (stored %.2f)",
++        outgoing_bpm,
++        fade_out_analysis.bpm,
++        incoming_bpm,
++        fade_in_analysis.bpm,
++    )
+     incoming = Deck(
+         analysis=fade_in_analysis,
+-        bpm=fade_in_analysis.bpm,
++        bpm=incoming_bpm,
+         # Only beats within the buffered head are usable for alignment decisions
+         beats=incoming_beats[incoming_beats <= SMART_CROSSFADE_DURATION],
+         downbeats=incoming_downbeats[incoming_downbeats <= SMART_CROSSFADE_DURATION],
+@@ -180,7 +198,7 @@ def build_transition_context(
+     )
+     outgoing = Deck(
+         analysis=fade_out_analysis,
+-        bpm=fade_out_analysis.bpm,
++        bpm=outgoing_bpm,
+         # Raw full-track grids; the shift to buffer-local coordinates happens
+         # in _cue_outgoing_tail where the actual buffer length is known
+         beats=np.asarray(fade_out_analysis.beats, dtype=np.float32),
+@@ -594,6 +612,35 @@ def _tail_is_blendable(downbeats: npt.NDArray[np.float32]) -> bool:
+     return float(np.std(np.diff(downbeats))) < 0.1
+ 
+ 
++def grid_bpm(beats: npt.NDArray[np.float32], fallback: float, span: int = 16) -> float:
++    """
++    Tempo of a beat grid, robust to inserted or missed beats.
++
++    Median of the tempos of every run of ``span`` consecutive beats, then the mean of
++    the runs that agree with it within 1%: a fill where the tracker adds a beat
++    only spoils the few runs that contain it, and long runs average out the
++    grid's 20 ms frame quantisation. Falls back to ``fallback`` on short grids, and
++    when the result is more than 5% off it (a grid that does not follow the
++    music: a correction that large is not a tracking slip).
++
++    :param beats: Beat times in seconds.
++    :param fallback: The stored BPM.
++    :param span: Beats per run.
++    """
++    import numpy as np  # noqa: PLC0415
++
++    grid = np.asarray(beats, dtype=np.float64)
++    if len(grid) < 2 * span + 1:
++        return fallback
++    runs = 60.0 * span / (grid[span:] - grid[:-span])
++    median = float(np.median(runs))
++    agreeing = runs[np.abs(runs / median - 1.0) <= 0.01]
++    tempo = float(np.mean(agreeing)) if len(agreeing) else median
++    if fallback and abs(tempo / fallback - 1.0) > 0.05:
++        return fallback
++    return tempo
++
++
+ def _bpm_diff_percent(outgoing_bpm: float, incoming_bpm: float) -> float:
+     """Tempo difference between the two decks as a percentage."""
+     return abs(1.0 - incoming_bpm / outgoing_bpm) * 100
 diff --git a/music_assistant/controllers/streams/smart_fades/planner/policies.py b/music_assistant/controllers/streams/smart_fades/planner/policies.py
 index 57b0f3b..289138f 100644
 --- a/music_assistant/controllers/streams/smart_fades/planner/policies.py
@@ -541,10 +619,10 @@ index dc2cb39..b90b96f 100644
          return filters
 diff --git a/tests/controllers/streams/smart_fades/test_scomix_long_blend.py b/tests/controllers/streams/smart_fades/test_scomix_long_blend.py
 new file mode 100644
-index 0000000..dd44e9c
+index 0000000..56cd398
 --- /dev/null
 +++ b/tests/controllers/streams/smart_fades/test_scomix_long_blend.py
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,118 @@
 +"""sco-mix long-blend patch: DJ envelope, staggered bands, phrase alignment."""
 +
 +from __future__ import annotations
@@ -640,3 +718,26 @@ index 0000000..dd44e9c
 +    assert plan.fadeout_trim is not None
 +    end_track = buffer_offset + plan.fadeout_trim.end_pos
 +    assert end_track / bar == pytest.approx(144, abs=0.05)
++
++
++def test_grid_tempo_ignores_spurious_beats() -> None:
++    """A few beats inserted in fills must not move the tempo the stretch is built on."""
++    from music_assistant.controllers.streams.smart_fades.planner.context import grid_bpm
++
++    period = 60.0 / 118.0
++    beats = np.arange(0.0, 96.0, period)
++    # the tracker adds an extra beat in the middle of three fills
++    extra = [beats[i] + period / 2 for i in (40, 90, 140)]
++    grid = np.sort(np.round(np.concatenate([beats, extra]) / 0.02) * 0.02).astype(np.float32)
++    stored = 60.0 / float(np.mean(np.diff(grid)))  # what a plain average reads: too fast
++    assert stored > 119.5
++    assert grid_bpm(grid, stored) == pytest.approx(118.0, abs=0.15)
++
++
++def test_grid_tempo_keeps_stored_value_when_grid_disagrees() -> None:
++    """A window far off the stored tempo (grid not following the music) changes nothing."""
++    from music_assistant.controllers.streams.smart_fades.planner.context import grid_bpm
++
++    grid = np.arange(0.0, 40.0, 0.1, dtype=np.float32)
++    assert grid_bpm(grid, 120.0) == 120.0
++    assert grid_bpm(grid[:10], 120.0) == 120.0
