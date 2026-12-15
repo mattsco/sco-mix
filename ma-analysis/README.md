@@ -31,9 +31,11 @@ correspond à un morceau de la liste et couvre tout le fichier.
 La base de MA est verrouillée en exclusif tant que MA tourne : l'import se fait MA
 arrêté, avec le code de MA (même image docker), après une sauvegarde de `library.db`.
 
-    import_db.py /data/library.db <instance du fournisseur> SORTIE/ [--only item_id ...] [--dry-run]
+    import_db.py /data/library.db <instance du fournisseur> SORTIE/ [--only item_id ...] [--replace] [--dry-run]
 
-Les lignes déjà présentes en version 3 ne sont pas touchées, et l'échec éventuel
+Les lignes déjà présentes en version 3 ne sont pas touchées (sauf avec `--replace`, à
+utiliser quand le fichier lui-même a changé, par exemple des silences coupés : l'ancienne
+grille de temps ne lui correspond plus), et l'échec éventuel
 enregistré pour le morceau est effacé, comme le fait MA.
 
 Redémarrer MA par le superviseur recrée le conteneur : réappliquer ensuite le patch

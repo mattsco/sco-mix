@@ -3,9 +3,10 @@
 Runs with Music Assistant's own code (same image), while MA itself is stopped:
 MA holds library.db with locking_mode=exclusive.
 
-usage: import_db.py DB_PATH PROVIDER_INSTANCE SRC_DIR [--only rel_path ...] [--dry-run]
+usage: import_db.py DB_PATH PROVIDER_INSTANCE SRC_DIR [--only rel_path ...] [--replace] [--dry-run]
 Each SRC_DIR/*.json is {"rel_path": ..., "analysis": AudioAnalysisData.to_dict()}.
-Rows that already exist for smart_fades at version >= 3 are left untouched.
+Rows that already exist for smart_fades at version >= 3 are left untouched, unless --replace:
+needed when the file itself changed (silence trimmed), since the old beat grid no longer fits it.
 """
 
 from __future__ import annotations
@@ -28,10 +29,11 @@ async def main() -> None:
     db_path, prov_key, src = sys.argv[1], sys.argv[2], Path(sys.argv[3])
     rest = sys.argv[4:]
     dry = "--dry-run" in rest
-    only = set(rest[rest.index("--only") + 1 :]) - {"--dry-run"} if "--only" in rest else None
+    replace = "--replace" in rest
+    only = set(rest[rest.index("--only") + 1 :]) - {"--dry-run", "--replace"} if "--only" in rest else None
     db = DatabaseConnection(db_path)
     await db.setup(cache_size_kib=8192, mmap_size_bytes=0)
-    written = skipped = bad = 0
+    written = skipped = replaced = bad = 0
     try:
         for f in sorted(src.glob("*.json")):
             if f.name.startswith("._"):  # macOS AppleDouble metadata, not an analysis
@@ -43,7 +45,7 @@ async def main() -> None:
             match = {"item_id": rel, "provider": prov_key, "aa_provider_domain": AA_DOMAIN,
                      "media_type": "track"}
             row = await db.get_row("audio_analysis", match)
-            if row is not None and (row["analysis_version"] or 0) >= VERSION:
+            if row is not None and (row["analysis_version"] or 0) >= VERSION and not replace:
                 skipped += 1
                 continue
             analysis = AudioAnalysisData.from_dict(doc["analysis"])
@@ -51,6 +53,7 @@ async def main() -> None:
                 print(f"BAD\t{rel}\tnon-finite {field}")
                 bad += 1
                 continue
+            replaced += row is not None
             if not dry:
                 await db.insert_or_replace(
                     "audio_analysis",
@@ -66,7 +69,7 @@ async def main() -> None:
         )
     finally:
         await db.close()
-    print(f"written={written} skipped_existing={skipped} bad={bad} dry_run={dry} "
+    print(f"written={written} replaced={replaced} skipped_existing={skipped} bad={bad} dry_run={dry} "
           f"smart_fades_rows_now={total}")
 
 
