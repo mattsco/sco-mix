@@ -12,6 +12,8 @@
     sco-mix eval               comparer les espaces de features
     sco-mix all                fetch, analyze, map, routes, push, pour chaque playlist de `playlists`
     sco-mix testkit gen|table  jeu de test synthétique pour écouter les transitions (voir scomix/testkit.py)
+    sco-mix tracks audit|clean <dossier> [--apply]   contrôle des fichiers audio : silences, sonie, écrêtage, stéréo,
+                               faux sans-perte, tags, pochettes, doublons ; clean corrige sans perte (voir scomix/tracks.py)
 """
 import sys
 
@@ -59,6 +61,9 @@ def main():
     elif cmd == "testkit":
         from . import testkit
         testkit.main(rest)
+    elif cmd == "tracks":
+        from . import tracks
+        tracks.main(rest)
     elif cmd == "eval":
         from . import eval as ev
         ev.main(rest)

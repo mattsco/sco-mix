@@ -41,6 +41,8 @@ uv run sco-mix -p "Ma playlist" push      # table → <ha_share>/<slug>.json sur
 uv run sco-mix follow --dry-run --duration 30   # le suiveur ici, sans toucher à la file : tables locales
                                                 # (data/playlists/*), ou --table <dossier> pour d'autres
 uv run sco-mix eval                       # comparer les espaces de features
+uv run sco-mix tracks audit <dossier>     # contrôle des fichiers audio (silences, sonie, écrêtage, stéréo…)
+uv run sco-mix tracks clean <dossier> --apply   # corrige sans perte ce qui peut l'être (originaux gardés)
 ```
 
 L'analyse audio est un cache partagé par toutes les playlists (`data/`), et reprend là où elle s'est
@@ -212,6 +214,40 @@ dès huit morceaux. Détails et liste des transitions : `scomix/testkit.py`.
 fichier par morceau (le WiiM gère le « gapless ») et cuit le fondu dans le flux de chaque morceau ; on y a
 entendu un blanc au changement. Piste testée : le flux continu (`flow_mode` du lecteur, via
 `config/players/save`), où le fondu se fait dans un flux unique. Le jeu de test sert à trancher.
+
+### Contrôler et nettoyer les fichiers audio
+
+Un mix se rate aussi à cause du fichier : dix secondes de silence à la fin, un MP3 ré-encodé en FLAC, un
+canal muet. `sco-mix tracks audit <dossier>` décode chaque fichier en entier et ne modifie rien. Il écrit
+`out/tracks/<dossier>.csv` (et `.json`) avec, par fichier :
+
+| Contrôle | Signalé quand |
+|---|---|
+| Décodage | ffmpeg rapporte une erreur (fichier tronqué, abîmé) |
+| Silence au début / à la fin | plus de 2 s / 3 s sous −60 dBFS |
+| Trou de silence au milieu | plus de 8 s |
+| Sonie (EBU R128) | plus de 4 LU d'écart avec la médiane du dossier |
+| Crête vraie | au-dessus de +2 dBTP |
+| Écrêtage | plus de 0,5 % d'échantillons collés à pleine échelle (3 de suite) |
+| Décalage continu (DC) | moyenne d'un canal au-delà de 0,01 |
+| Stéréo | canaux identiques (faux stéréo), canal muet, opposition de phase, déséquilibre de plus de 3 dB |
+| Coupure du spectre | FLAC coupé sous 17,5 kHz (vient d'un MP3 ; entre 17,5 et 19 kHz, voir la colonne `cutoff_khz`), MP3/AAC coupé sous 16,5 kHz (≈ 128 kb/s) |
+| Échantillonnage | autre que 44,1 ou 48 kHz (le flux continu de Music Assistant redémarre en boucle sur du 96 kHz) |
+| Durée | moins de 90 s, plus de 20 min |
+| Tags, pochette | titre ou artiste absent, pas de pochette, pochette de moins de 300 px |
+| Extension | ne correspond pas au codec (de l'AAC dans un `.mp3`) |
+| Doublons | même titre et mêmes artistes une fois normalisés |
+
+`sco-mix tracks clean <dossier>` refait l'audit (ou reprend celui de `--report`) puis dit ce qu'il corrigerait ; avec `--apply`, il le fait :
+silence de fin ramené à 1 s et de début à 0,3 s, plus de 48 kHz rééchantillonné en 44,1 kHz, AAC mal
+nommé remuxé en `.m4a`. Rien n'est réencodé avec perte : un FLAC reste un FLAC, un MP3 ou un AAC est coupé à
+la trame près. Tags et pochette sont recopiés, et chaque original est d'abord copié dans
+`<dossier> (originaux avant nettoyage)` (ou `--backup`). Le reste (écrêtage, faux sans-perte, doublons) se
+règle à la main, en retrouvant une meilleure source.
+
+Le volume n'est pas modifié dans les fichiers : Music Assistant normalise déjà chaque morceau à la lecture
+(`volume_normalization_tracks`, cible `volume_normalization_target`, −14 LUFS par défaut). Après un
+nettoyage, refaire les analyses Smart Fades des fichiers modifiés : leur fin, voire leur début, a bougé.
 
 ### Transitions longues : patch local de Music Assistant
 
