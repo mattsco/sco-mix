@@ -246,6 +246,12 @@ défaut), le suiveur allume le fondu quand une file cartographiée démarre et l
 autre chose, s'il l'avait allumé lui-même. Il suffit donc de couper le fondu du lecteur une fois : il ne
 se rallume que pour les routes.
 
+Music Assistant relit ce réglage au début de chaque morceau : un morceau parti fondu coupé ne retient
+pas sa fin et ne se mixe pas dans le suivant. Le suiveur allume donc le fondu avant de lancer lui-même
+une route, et quand une route est lancée d'ailleurs (Portal, Music Assistant), il relance le flux à la
+même position dans les 30 premières secondes (un accroc d'une fraction de seconde au tout début). Un son
+système ou une annonce (`builtin://…`) ne touche pas au fondu.
+
 Aucune playlist n'est créée. En simulation sur Sweet (`sco-mix simulate`), une soirée complète joue
 chaque morceau une fois, sans un seul pas hors du cycle (contre une cinquantaine de sauts en bout de
 route avec l'ancien réseau). Deux soirées de suite partant du même morceau n'ont que 2 % de morceaux à

@@ -367,6 +367,19 @@ class Follower:
             with open(self.state_file, "w") as f:
                 json.dump({"crossfade_by_us": sorted(self.cf_by_us)}, f)
         log.info("%s : fondu %s", q.get("display_name"), "activé" if on else "coupé")
+        if on and q.get("state") == "playing":
+            # Music Assistant lit le réglage du fondu au début de chaque morceau : un morceau parti fondu
+            # coupé (lancé depuis le Portal, Music Assistant ou Home Assistant juste avant que le suiveur
+            # n'allume le fondu) ne retient pas sa fin et ne se mixe pas dans le suivant. Au tout début du
+            # morceau, on relance donc le flux à la même position (un accroc d'une fraction de seconde).
+            # Le 21 décembre, les deux enchaînements secs de la soirée venaient de là.
+            elapsed = float(q.get("elapsed_time") or 0)
+            if q.get("elapsed_time_last_updated"):
+                elapsed += max(0.0, time.time() - float(q["elapsed_time_last_updated"]))
+            if elapsed < 30:
+                await self.call("player_queues/seek", queue_id=q["queue_id"], position=max(0, int(round(elapsed))))
+                log.info("%s : flux relancé à %d s pour que le fondu s'applique dès le premier enchaînement",
+                         q.get("display_name"), int(round(elapsed)))
 
     async def handle(self, q):
         qid = q["queue_id"]
@@ -424,7 +437,10 @@ class Follower:
             st["net"] = net = self.tables.owner(media)
             st["routed"] = True
             log.info("%s : morceau de « %s » lancé dans la file, la route repart de lui", q.get("display_name"), net.playlist)
-        await self.set_crossfade(q, st["routed"])
+        if not (media.get("uri") or "").startswith("builtin://"):
+            # un son système ou une annonce (builtin://…) n'est qu'une interruption : le fondu reste tel quel,
+            # sinon la playlist relancée juste après s'ouvrirait fondu coupé
+            await self.set_crossfade(q, st["routed"])
         cur = net.find(media) if net else None
         if not st["routed"] or cur is None:
             return                             # autre playlist, radio, réveil… : on ne touche à rien
@@ -597,6 +613,8 @@ class Follower:
                 break
             seq.append(n)
         uris = [net.uris[i] for i in seq]
+        if not self.dry:
+            await self.set_crossfade(dict(q, state="idle"), True)   # avant le lancement : le flux s'ouvre fondu allumé
         if self.dry:
             log.info("[simulation] %s : %s → %s", who, q.get("display_name"), " → ".join(map(basename, uris)))
         else:
