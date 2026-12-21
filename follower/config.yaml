@@ -1,5 +1,5 @@
 name: sco-mix follower
-version: "0.2.9"
+version: "0.5.2"
 slug: sco_mix_follower
 description: Fait suivre à Music Assistant les routes pré-calculées par sco-mix, pour que le Smart Fade mixe des morceaux voisins.
 url: https://github.com/mattsco/sco-mix
@@ -10,6 +10,12 @@ init: false
 startup: application
 boot: auto
 host_network: true
+ingress: true
+ingress_port: 8642
+panel_icon: mdi:star-shooting
+panel_title: Galaxie sco-mix
+services:
+  - mqtt:want
 map:
   - type: share
     read_only: true
@@ -20,6 +26,9 @@ options:
   table: /share/sco-mix
   manage_crossfade: true
   min_share: 0.95
+  panel_player: ""
+  button_topic: "zigbee2mqtt/Molette Salon/action"
+  button_payload: button_4_press_release
 schema:
   ma_url: str
   token: password
@@ -28,3 +37,6 @@ schema:
   table: str
   manage_crossfade: bool
   min_share: float
+  panel_player: str?
+  button_topic: str?
+  button_payload: str?

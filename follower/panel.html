@@ -1,0 +1,872 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Carte sco-mix</title>
+<style>
+/* Rendu « carte spatiale », plus artistique que scientifique : chaque style Discogs-EffNet est une
+   nappe de lumière (plus claire vers son cœur), les morceaux sont des astres de sa couleur, les routes
+   du suiveur des fils de lumière (le grand cycle de la soirée net, l'autre à peine visible). Palette catégorielle sombre validée (7 styles dans l'ordre
+   fixe + « Autres » neutre), texte en encres neutres. */
+.viz-root {
+  color-scheme: dark;
+  --surface-0: #08111d; --surface-1: #0d1726; --border: rgba(255,255,255,.16);
+  --text-primary: #eef2f7; --text-secondary: #93a0b2;
+  --s0:#338ced; --s1:#e76624; --s2:#00a888; --s3:#d28e05; --s4:#e24d8b; --s5:#0aac23; --s6:#9887ef; --other:#7a7264;
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #08111d; }
+body { font: 15px/1.4 "Roboto Condensed", "Avenir Next Condensed", "Arial Narrow", "sans-serif-condensed", "Roboto", sans-serif; }
+.viz-root { position: fixed; top: 0; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; background: var(--surface-0); color: var(--text-primary); }
+header { position: relative; z-index: 2; display: flex; align-items: center; gap: 10px; padding: 9px 14px; background: rgba(6,11,20,.88);
+  border-bottom: 1px solid rgba(255,255,255,.08); flex-wrap: wrap; }
+.brand { font-weight: 700; letter-spacing: .14em; font-size: 13px; text-transform: uppercase; white-space: nowrap; }
+.brand span { color: var(--s0); }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; }
+.seg button { border: 0; background: none; color: var(--text-secondary); padding: 7px 12px; font: inherit; font-size: 13px; letter-spacing: .06em; text-transform: uppercase; }
+.seg button.on { background: var(--text-primary); color: #0a0f18; }
+.now { flex: 1; min-width: 220px; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.now b { font-weight: 600; }
+.muted { color: var(--text-secondary); }
+.btn { border: 1px solid var(--border); background: rgba(13,23,38,.85); color: var(--text-primary); border-radius: 4px; padding: 7px 12px; font: inherit; font-size: 13px;
+  letter-spacing: .06em; text-transform: uppercase; }
+.btn.primary { background: var(--text-primary); color: #0a0f18; border-color: var(--text-primary); font-weight: 700; }
+.btn.on { border-color: var(--text-primary); }
+input[type=search] { border: 1px solid var(--border); background: rgba(6,11,20,.8); color: var(--text-primary); border-radius: 4px; padding: 7px 11px; font: inherit; font-size: 14px; width: 190px; }
+.progress { position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: rgba(255,255,255,.06); }
+.progress i { position: absolute; top: 0; bottom: 0; left: 0; width: 0; background: var(--text-primary); opacity: .75; }
+.progress em { position: absolute; top: 0; bottom: 0; left: 0; width: 0; background: var(--text-primary); opacity: .25; }
+main { position: relative; flex: 1; min-height: 0; }
+canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; touch-action: none; display: block; }
+.legend { position: absolute; left: 12px; bottom: 12px; display: flex; flex-wrap: wrap; gap: 6px; max-width: calc(100% - 100px); }
+.chip { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--border); background: rgba(6,11,20,.84); color: var(--text-primary);
+  border-radius: 3px; padding: 5px 10px; font: inherit; font-size: 12.5px; letter-spacing: .07em; text-transform: uppercase; }
+.chip .sw { width: 10px; height: 10px; border-radius: 2px; flex: none; }
+.chip .n { color: var(--text-secondary); }
+.chip.off { opacity: .4; }
+.chip.on { outline: 2px solid var(--text-primary); }
+.card { position: absolute; right: 12px; top: 26px; width: 370px; max-width: calc(100% - 24px); background: rgba(6,11,20,.95); border: 1px solid rgba(255,255,255,.28);
+  border-radius: 4px; padding: 14px 16px; box-shadow: 0 8px 28px rgba(0,0,0,.55); display: none; }
+.card .kicker { font-size: 11.5px; letter-spacing: .16em; text-transform: uppercase; color: var(--text-secondary); }
+.card h2 { margin: 2px 0 2px; font-size: 19px; font-weight: 700; }
+.card .row { margin-top: 8px; font-size: 13.5px; }
+.card .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: 0; }
+.card .actions { display: flex; gap: 8px; margin-top: 14px; }
+.card .actions .btn { flex: 1; padding: 11px 14px; font-size: 14px; white-space: nowrap; }
+.card .actions .btn.primary { flex: 2; }
+.toast { position: absolute; left: 50%; top: 30px; transform: translateX(-50%); background: var(--text-primary); color: #0a0f18;
+  border-radius: 4px; padding: 9px 14px; font-size: 14px; display: none; z-index: 3; }
+.msg { position: absolute; top: 0; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; color: var(--text-secondary);
+  padding: 24px; text-align: center; letter-spacing: .08em; text-transform: uppercase; font-size: 13px; }
+@media (max-width: 900px) { .brand { display: none; } }
+</style>
+</head>
+<body>
+<div class="viz-root">
+  <header>
+    <span class="brand">Carte <span>des morceaux</span></span>
+    <span class="seg" id="tables"></span>
+    <div class="now" id="now"><span class="muted">Chargement…</span></div>
+    <input type="search" id="q" placeholder="Chercher un titre, un artiste" autocomplete="off">
+    <button class="btn" id="center" title="Centrer sur le morceau en cours">⌖ En cours</button>
+    <button class="btn" id="fit" title="Toute la carte">Tout voir</button>
+    <button class="btn on" id="fx" title="Animations (battement, mix)">✦</button>
+    <div class="progress"><em id="mixbar"></em><i id="bar"></i></div>
+  </header>
+  <main>
+    <canvas id="map" role="img" aria-label="Carte des morceaux : territoires par style Discogs-EffNet, morceaux en planètes, routes du suiveur, voyage de ce qui a joué et mix en cours"></canvas>
+    <div class="legend" id="legend"></div>
+    <div class="card" id="card"></div>
+    <div class="toast" id="toast"></div>
+    <div class="msg" id="msg"></div>
+  </main>
+</div>
+<script>
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  var canvas = $("map"), ctx = canvas.getContext("2d");
+  var tables = [], table = null, tableId = null, live = null, liveAt = 0;
+  var view = { s: 1, x: 0, y: 0, min: 1, fit: 1, fx: 0, fy: 0 }, dpr = 1, W = 0, H = 0;
+  var selected = null, highlight = null, query = "", lastTouch = 0, lastCurrent = null;
+  var colors = [], tints = [], stars = [], fxOn = true;
+  var base = document.createElement("canvas"), bctx = base.getContext("2d"), dirty = true, again = true;
+  var DEMO = /[?&]demo\b/.test(location.search) ? Date.now() : 0;
+  var wave = null, waveKey = "", energy = 0, lastBeat = -1, rings = [];
+  var terr = null, bgArt = null, widths = {}, widthSize = 0, labelOrder = [];
+  var FAM = "'Roboto Condensed','Avenir Next Condensed','Arial Narrow','sans-serif-condensed','Helvetica Neue',Arial,sans-serif";
+  function font(w, s) { return w + " " + s + "px " + FAM; }
+  function spaced(g, v) { if ("letterSpacing" in g) g.letterSpacing = v; }
+
+  function css(name) { return getComputedStyle(document.querySelector(".viz-root")).getPropertyValue(name).trim(); }
+  function rgb(hex) { var n = parseInt(hex.slice(1), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; }
+  function mix(c, f) { return c.map(function (v) { return Math.round(v + (255 - v) * f); }); }
+  function rgba(c, a) { return "rgba(" + c[0] + "," + c[1] + "," + c[2] + "," + a + ")"; }
+  function readColors() {
+    colors = []; for (var i = 0; i < 7; i++) colors.push(css("--s" + i));
+    colors.push(css("--other"));
+    // territoire : bord, puis bandes de plus en plus claires vers le cœur du style ; planètes plus claires encore
+    tints = colors.map(function (c) { var v = rgb(c); return [v, mix(v, 0.2), mix(v, 0.4), mix(v, 0.62)]; });
+    // un astre par style : cœur blanc, couronne de la couleur du style, dessiné une fois puis estampillé
+    stars = tints.map(function (t) {
+      var c = document.createElement("canvas"); c.width = c.height = 48;
+      var g = c.getContext("2d"), grd = g.createRadialGradient(24, 24, 0, 24, 24, 24);
+      grd.addColorStop(0, "rgba(255,255,255,1)"); grd.addColorStop(0.1, rgba(t[3], 1)); grd.addColorStop(0.24, rgba(t[2], 0.45));
+      grd.addColorStop(0.55, rgba(t[1], 0.1)); grd.addColorStop(1, rgba(t[0], 0));
+      g.fillStyle = grd; g.fillRect(0, 0, 48, 48); return c;
+    });
+  }
+  function col(k) { return colors[k < 7 ? k : 7]; }
+  function styleOf(i) { var k = table.view.style[i]; return k < 7 ? k : 7; }
+
+  function api(path, opts) {
+    return fetch("api/" + path, opts || {}).then(function (r) {
+      return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || r.status); return j; });
+    });
+  }
+  function toast(text) {
+    var t = $("toast"); t.textContent = text; t.style.display = "block";
+    clearTimeout(toast.h); toast.h = setTimeout(function () { t.style.display = "none"; }, 2600);
+  }
+  function message(text) { $("msg").textContent = text || ""; $("msg").style.display = text ? "flex" : "none"; }
+
+  // ---- bruit (nébuleuses, poussière) -------------------------------------------------------------
+  function hash(x, y) {
+    var h = (Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263)) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177); h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+  }
+  function vnoise(x, y) {
+    var ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy;
+    var a = hash(ix, iy), b = hash(ix + 1, iy), c = hash(ix, iy + 1), d = hash(ix + 1, iy + 1);
+    var ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+    return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+  }
+  function fbm(x, y) {
+    var s = 0, a = 0.5, f = 1;
+    for (var o = 0; o < 4; o++) { s += a * vnoise(x * f + o * 17.3, y * f - o * 9.1); f *= 2.03; a *= 0.5; }
+    return s / 0.9375;
+  }
+
+  // ---- fond : espace profond, nébuleuses, étoiles (une fois) ---------------------------------------
+  function buildBg() {
+    var w = 320, h = 208, c = document.createElement("canvas"); c.width = w; c.height = h;
+    var g = c.getContext("2d"), img = g.createImageData(w, h), d = img.data;
+    for (var y = 0; y < h; y++) for (var x = 0; x < w; x++) {
+      var nx = x / w * 3.4, ny = y / h * 2.2, n = fbm(nx, ny), m = fbm(nx * 2.2 + 5, ny * 2.2 - 3);
+      var dx = x / w - 0.5, dy = y / h - 0.5, vig = 1 - 1.1 * (dx * dx + dy * dy);
+      var neb = Math.pow(Math.max(0, n - 0.38) / 0.62, 1.5), vio = Math.max(0, m - 0.55) * 1.6;
+      var o = (y * w + x) * 4;
+      d[o] = (8 + 16 * neb + 34 * vio) * vig; d[o + 1] = (17 + 52 * neb + 18 * vio) * vig; d[o + 2] = (29 + 66 * neb + 60 * vio) * vig; d[o + 3] = 255;
+    }
+    g.putImageData(img, 0, 0);
+    var big = document.createElement("canvas"); big.width = 1600; big.height = 1040;
+    var b = big.getContext("2d"); b.imageSmoothingEnabled = true; b.drawImage(c, 0, 0, big.width, big.height);
+    for (var s = 0; s < 1500; s++) {
+      var r = Math.random(), a = 0.15 + 0.7 * Math.random() * Math.random();
+      b.fillStyle = r < 0.15 ? "rgba(190,215,255," + a + ")" : "rgba(255,255,255," + a + ")";
+      b.beginPath(); b.arc(Math.random() * big.width, Math.random() * big.height, 0.35 + Math.pow(Math.random(), 4) * 1.3, 0, 6.2832); b.fill();
+    }
+    for (s = 0; s < 26; s++) {   // quelques étoiles plus vives, auréolées
+      var sx0 = Math.random() * big.width, sy0 = Math.random() * big.height, rr = 3 + Math.random() * 5;
+      var grd = b.createRadialGradient(sx0, sy0, 0, sx0, sy0, rr);
+      grd.addColorStop(0, "rgba(255,255,255,.9)"); grd.addColorStop(0.25, "rgba(200,225,255,.35)"); grd.addColorStop(1, "rgba(200,225,255,0)");
+      b.fillStyle = grd; b.fillRect(sx0 - rr, sy0 - rr, rr * 2, rr * 2);
+    }
+    return big;
+  }
+
+  // ---- terrain : territoires des styles, calculés une fois par carte -----------------------------
+  function blur(A, w, h, r) {
+    var T = new Float32Array(A.length), O = new Float32Array(A.length), x, y, k, s, c, xx, yy;
+    for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+      s = 0; c = 0; for (k = -r; k <= r; k++) { xx = x + k; if (xx >= 0 && xx < w) { s += A[y * w + xx]; c++; } }
+      T[y * w + x] = s / c;
+    }
+    for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+      s = 0; c = 0; for (k = -r; k <= r; k++) { yy = y + k; if (yy >= 0 && yy < h) { s += T[yy * w + x]; c++; } }
+      O[y * w + x] = s / c;
+    }
+    return O;
+  }
+  // marching squares : segments de la ligne de niveau iso, en coordonnées de la grille
+  function contour(F, w, h, iso, keep) {
+    var out = [];
+    function seg(ax, ay, bx, by) { if (!keep || keep((ax + bx) / 2, (ay + by) / 2)) out.push(ax, ay, bx, by); }
+    for (var y = 0; y < h - 1; y++) for (var x = 0; x < w - 1; x++) {
+      var i = y * w + x, a = F[i], b = F[i + 1], c = F[i + w + 1], d = F[i + w];
+      var m = (a > iso ? 8 : 0) | (b > iso ? 4 : 0) | (c > iso ? 2 : 0) | (d > iso ? 1 : 0);
+      if (m === 0 || m === 15) continue;
+      var Tx = x + (iso - a) / (b - a), Ry = y + (iso - b) / (c - b), Bx = x + (iso - d) / (c - d), Ly = y + (iso - a) / (d - a);
+      switch (m) {
+        case 1: case 14: seg(x, Ly, Bx, y + 1); break;
+        case 2: case 13: seg(Bx, y + 1, x + 1, Ry); break;
+        case 3: case 12: seg(x, Ly, x + 1, Ry); break;
+        case 4: case 11: seg(Tx, y, x + 1, Ry); break;
+        case 6: case 9: seg(Tx, y, Bx, y + 1); break;
+        case 7: case 8: seg(x, Ly, Tx, y); break;
+        case 5: seg(Tx, y, x + 1, Ry); seg(x, Ly, Bx, y + 1); break;
+        case 10: seg(x, Ly, Tx, y); seg(Bx, y + 1, x + 1, Ry); break;
+      }
+    }
+    return out;
+  }
+  function buildTerrain() {
+    var xy = table.xy, n = xy.length, K = 8, i, j, k, x, y;
+    var bx0 = Infinity, bx1 = -Infinity, by0 = Infinity, by1 = -Infinity;
+    for (i = 0; i < n; i++) { x = xy[i][0]; y = xy[i][1]; if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (y < by0) by0 = y; if (y > by1) by1 = y; }
+    var sp = Math.sqrt(Math.max((bx1 - bx0) * (by1 - by0), 1e-6) / n), sig = sp * 1.45, mg = sig * 4.2;
+    var x0 = bx0 - mg, x1 = bx1 + mg, y0 = by0 - mg;
+    var GW = 220, cell = (x1 - x0) / (GW - 1), GH = Math.ceil((by1 + mg - y0) / cell) + 1, y1 = y0 + (GH - 1) * cell, N = GW * GH;
+    function samp(A, u, v) {
+      var ix = u | 0, iy = v | 0;
+      if (ix < 0 || iy < 0 || ix >= GW - 1 || iy >= GH - 1) return 0;
+      var fx = u - ix, fy = v - iy, q = iy * GW + ix, a = A[q], b = A[q + 1], c = A[q + GW], d = A[q + GW + 1];
+      return a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy;
+    }
+    // densité de chaque style (noyau gaussien)
+    var dens = [], D = new Float32Array(N), rad = Math.ceil(4 * sig / cell), inv = 1 / (2 * sig * sig);
+    for (k = 0; k < K; k++) dens.push(new Float32Array(N));
+    for (i = 0; i < n; i++) {
+      var A = dens[styleOf(i)], px = (xy[i][0] - x0) / cell, py = (xy[i][1] - y0) / cell, cx = Math.round(px), cy = Math.round(py);
+      for (var gy = Math.max(0, cy - rad); gy <= Math.min(GH - 1, cy + rad); gy++) {
+        var dy = (gy - py) * cell;
+        for (var gx = Math.max(0, cx - rad); gx <= Math.min(GW - 1, cx + rad); gx++) {
+          var dx = (gx - px) * cell, v = Math.exp(-(dx * dx + dy * dy) * inv);
+          A[gy * GW + gx] += v; D[gy * GW + gx] += v;
+        }
+      }
+    }
+    // chaque case de terre appartient au style le plus dense ; bords adoucis
+    var owner = new Int8Array(N), F = [], DN = [], LB = new Float32Array(N);
+    for (k = 0; k < K; k++) F.push(new Float32Array(N));
+    for (j = 0; j < N; j++) {
+      owner[j] = -1; if (D[j] < 0.32) continue;
+      var bk = 0, bv = -1; for (k = 0; k < K; k++) if (dens[k][j] > bv) { bv = dens[k][j]; bk = k; }
+      owner[j] = bk; F[bk][j] = 1;
+    }
+    for (k = 0; k < K; k++) {
+      F[k] = blur(blur(F[k], GW, GH, 1), GW, GH, 1);
+      var mx = 1e-9, dk = dens[k], dn = new Float32Array(N);
+      for (j = 0; j < N; j++) if (dk[j] > mx) mx = dk[j];
+      for (j = 0; j < N; j++) { dn[j] = dk[j] / mx; LB[j] += F[k][j]; }
+      DN.push(dn);
+    }
+    var DW = new Float32Array(N);   // poussière : la densité totale, très étalée
+    for (j = 0; j < N; j++) DW[j] = Math.min(1, D[j] / 1.2);
+    DW = blur(blur(blur(DW, GW, GH, 5), GW, GH, 5), GW, GH, 5);
+    // lisières (niveau 0,5 du territoire adouci)
+    var borders = [];
+    function world(a) { for (var q = 0; q < a.length; q += 2) { a[q] = x0 + a[q] * cell; a[q + 1] = y0 + a[q + 1] * cell; } return new Float32Array(a); }
+    for (k = 0; k < K; k++) {
+      borders.push(world(contour(F[k], GW, GH, 0.5)));
+    }
+    // image des territoires, sur la poussière
+    var RW = 760, RH = Math.round(RW * (y1 - y0) / (x1 - x0));
+    if (RH > 900) { RH = 900; RW = Math.round(RH * (x1 - x0) / (y1 - y0)); }
+    var cv = document.createElement("canvas"); cv.width = RW; cv.height = RH;
+    var g = cv.getContext("2d"), img = g.createImageData(RW, RH), d = img.data, fq = 1 / (sp * 2.4);
+    var DUST = [186, 170, 142];
+    for (var ry = 0; ry < RH; ry++) {
+      var vv = (ry + 0.5) / RH * (GH - 1), wy = y0 + vv * cell;
+      for (var rx = 0; rx < RW; rx++) {
+        var uu = (rx + 0.5) / RW * (GW - 1), wx = x0 + uu * cell, o = (ry * RW + rx) * 4;
+        var cr = 0, cg = 0, cb = 0, ca = 0, nz = -1, dw = samp(DW, uu, vv);
+        if (dw > 0.015) {
+          nz = fbm(wx * fq, wy * fq);
+          var dd = Math.min(1, dw * 1.7) * Math.pow(Math.max(0, nz - 0.3) / 0.7, 1.4) * (0.75 + 0.5 * hash(rx, ry));
+          ca = Math.min(0.45, dd * 0.55); cr = DUST[0]; cg = DUST[1]; cb = DUST[2];
+        }
+        if (samp(LB, uu, vv) > 0.3) {
+          var best = 0, bf = 0;
+          for (k = 0; k < K; k++) { var f = samp(F[k], uu, vv); if (f > bf) { bf = f; best = k; } }
+          var at = (bf - 0.36) / 0.3;
+          if (at > 0) {
+            if (at > 1) at = 1;
+            if (nz < 0) nz = fbm(wx * fq, wy * fq);
+            var lift = Math.min(1, samp(DN[best], uu, vv)), tb = tints[best][0], wl = 0.42 * lift;   // plus clair et plus dense vers le cœur
+            var tc = [tb[0] + (255 - tb[0]) * wl, tb[1] + (255 - tb[1]) * wl, tb[2] + (255 - tb[2]) * wl];
+            var ta = (0.13 + 0.34 * lift) * at * at * (0.7 + 0.6 * nz), oa = ta + ca * (1 - ta);
+            cr = (tc[0] * ta + cr * ca * (1 - ta)) / oa; cg = (tc[1] * ta + cg * ca * (1 - ta)) / oa; cb = (tc[2] * ta + cb * ca * (1 - ta)) / oa; ca = oa;
+          }
+        }
+        d[o] = cr; d[o + 1] = cg; d[o + 2] = cb; d[o + 3] = Math.round(ca * 255);
+      }
+    }
+    g.putImageData(img, 0, 0);
+    // noms des régions : chaque territoire assez grand, bien à l'intérieur, là où la densité est moyenne
+    var seen = new Uint8Array(N), labels = [], land = 0;
+    for (j = 0; j < N; j++) if (owner[j] >= 0) land++;
+    var FI = F.map(function (a) { return blur(blur(a, GW, GH, 4), GW, GH, 4); });
+    for (j = 0; j < N; j++) {
+      if (owner[j] < 0 || seen[j]) continue;
+      k = owner[j]; var stack = [j], size = 0, bestC = j, bestS = -9; seen[j] = 1;
+      while (stack.length) {
+        var c = stack.pop(); size++;
+        var sc = FI[k][c] - Math.abs(DN[k][c] - 0.45);   // bien dedans, près des planètes du style sans être sur le plus dense
+        if (sc > bestS) { bestS = sc; bestC = c; }
+        var ccx = c % GW, ccy = (c / GW) | 0;
+        if (ccx > 0 && owner[c - 1] === k && !seen[c - 1]) { seen[c - 1] = 1; stack.push(c - 1); }
+        if (ccx < GW - 1 && owner[c + 1] === k && !seen[c + 1]) { seen[c + 1] = 1; stack.push(c + 1); }
+        if (ccy > 0 && owner[c - GW] === k && !seen[c - GW]) { seen[c - GW] = 1; stack.push(c - GW); }
+        if (ccy < GH - 1 && owner[c + GW] === k && !seen[c + GW]) { seen[c + GW] = 1; stack.push(c + GW); }
+      }
+      if (size >= Math.max(40, land * 0.03)) labels.push({ k: k, x: x0 + (bestC % GW) * cell, y: y0 + ((bestC / GW) | 0) * cell, size: size });
+    }
+    labels.sort(function (a, b) { return b.size - a.size; });
+    return { x0: x0, y0: y0, x1: x1, y1: y1, raster: cv, borders: borders, labels: labels };
+  }
+  // le cycle que le suiveur parcourt ce soir (indice dans table.roads), s'il y en a un
+  function tonightCycle() {
+    if (live && live.table === tableId && live.cycle != null) return live.cycle;
+    for (var q = 0; q < tables.length; q++) if (tables[q].id === tableId && tables[q].cycle != null) return tables[q].cycle;
+    return null;
+  }
+  function styleName(i) { return (table.view.styles[styleOf(i)] || "").toUpperCase(); }
+
+  // ---- géométrie --------------------------------------------------------------------------------
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    var r = canvas.getBoundingClientRect(); W = r.width; H = r.height;
+    canvas.width = base.width = Math.round(W * dpr); canvas.height = base.height = Math.round(H * dpr);
+    dirty = true;
+  }
+  function fit() {
+    if (!table) return;
+    var xs = table.xy.map(function (p) { return p[0]; }), ys = table.xy.map(function (p) { return p[1]; });
+    var x0 = Math.min.apply(null, xs), x1 = Math.max.apply(null, xs), y0 = Math.min.apply(null, ys), y1 = Math.max.apply(null, ys);
+    var pad = 52, bottom = 70;
+    view.s = Math.min((W - 2 * pad) / (x1 - x0 || 1), (H - pad - bottom) / (y1 - y0 || 1));
+    view.x = pad + ((W - 2 * pad) - (x1 - x0) * view.s) / 2 - x0 * view.s;
+    view.y = pad + ((H - pad - bottom) - (y1 - y0) * view.s) / 2 - y0 * view.s;
+    view.min = view.s * 0.6; view.fit = view.s; view.fx = view.x; view.fy = view.y; dirty = true;
+  }
+  function wx(x) { return x * view.s + view.x; }
+  function wy(y) { return y * view.s + view.y; }
+  function sx(i) { return table.xy[i][0] * view.s + view.x; }
+  function sy(i) { return table.xy[i][1] * view.s + view.y; }
+  function centerOn(i, zoom) {
+    if (zoom) view.s = Math.max(view.s, zoom);
+    view.x = W / 2 - table.xy[i][0] * view.s; view.y = H / 2 - table.xy[i][1] * view.s; dirty = true;
+  }
+  function zoomAt(px, py, f) {
+    var ns = Math.max(view.min, Math.min(view.s * f, view.min * 40));
+    view.x = px - (px - view.x) * ns / view.s; view.y = py - (py - view.y) * ns / view.s; view.s = ns; dirty = true;
+  }
+  function matches(i) {
+    var v = table.view;
+    if (highlight !== null && styleOf(i) !== highlight) return false;
+    if (query && (v.title[i] + " " + v.artist[i]).toLowerCase().indexOf(query) < 0) return false;
+    return true;
+  }
+  function zoomLevel() { return view.s / view.fit; }
+  function planetR() { return Math.max(2.2, Math.min(5.5, 1.6 + zoomLevel() * 0.9)); }
+
+  // ---- couche fixe (redessinée seulement quand la vue change) -----------------------------------
+  function segs(g, a, style, w) {
+    if (!a || !a.length) return;
+    g.beginPath();
+    for (var q = 0; q < a.length; q += 4) { g.moveTo(wx(a[q]), wy(a[q + 1])); g.lineTo(wx(a[q + 2]), wy(a[q + 3])); }
+    g.strokeStyle = style; g.lineWidth = w; g.stroke();
+  }
+  function roundRect(g, x, y, w, h, r) {
+    g.beginPath(); g.moveTo(x + r, y); g.lineTo(x + w - r, y); g.arcTo(x + w, y, x + w, y + r, r); g.lineTo(x + w, y + h - r);
+    g.arcTo(x + w, y + h, x + w - r, y + h, r); g.lineTo(x + r, y + h); g.arcTo(x, y + h, x, y + h - r, r); g.lineTo(x, y + r); g.arcTo(x, y, x + r, y, r); g.closePath();
+  }
+  // étiquette encadrée façon carte (régions, morceau en cours)
+  function boxLabel(g, text, x, y, size, opt) {
+    opt = opt || {};
+    g.font = font(opt.weight || 700, size); spaced(g, opt.spacing || "0px");
+    var w = g.measureText(text).width, pw = size * 0.55, ph = size * 0.38, bw = w + 2 * pw, bh = size + 2 * ph;
+    var bx = opt.left ? x : x - bw / 2, by = y - bh / 2;
+    roundRect(g, bx, by, bw, bh, 3);
+    g.fillStyle = opt.fill || "rgba(6,10,18,.62)"; g.fill();
+    g.lineWidth = 1; g.strokeStyle = opt.stroke || "rgba(255,255,255,.4)"; g.stroke();
+    g.fillStyle = opt.color || "#eef2f7"; g.textBaseline = "middle"; g.textAlign = "left";
+    g.fillText(text, bx + pw, y + 0.5); spaced(g, "0px");
+    return { x: bx, y: by, w: bw, h: bh };
+  }
+  // anti-collision des étiquettes : cases de 64 px
+  function Placer() { this.b = {}; }
+  Placer.prototype.free = function (r) {
+    for (var cx = Math.floor(r.x / 64); cx <= Math.floor((r.x + r.w) / 64); cx++)
+      for (var cy = Math.floor(r.y / 64); cy <= Math.floor((r.y + r.h) / 64); cy++) {
+        var l = this.b[cx + "," + cy]; if (!l) continue;
+        for (var q = 0; q < l.length; q++) { var o = l[q]; if (r.x < o.x + o.w && r.x + r.w > o.x && r.y < o.y + o.h && r.y + r.h > o.y) return false; }
+      }
+    return true;
+  };
+  Placer.prototype.add = function (r) {
+    for (var cx = Math.floor(r.x / 64); cx <= Math.floor((r.x + r.w) / 64); cx++)
+      for (var cy = Math.floor(r.y / 64); cy <= Math.floor((r.y + r.h) / 64); cy++) (this.b[cx + "," + cy] = this.b[cx + "," + cy] || []).push(r);
+  };
+  function shortTitle(i) { var t = table.view.title[i] || "—"; return t.length > 26 ? t.slice(0, 25) + "…" : t; }
+  function liveSet() {
+    var s = {};
+    if (playing()) { s[live.current] = 1; if (live.next != null) s[live.next] = 1; }
+    if (selected !== null) s[selected] = 1;
+    return s;
+  }
+
+  function drawBase() {
+    dirty = false;
+    var g = bctx, T = terr, filtering = highlight !== null || !!query, i, k;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0); g.globalAlpha = 1; g.globalCompositeOperation = "source-over";
+    // fond, avec une légère parallaxe
+    var sc = Math.max(W / bgArt.width, H / bgArt.height) * 1.14, bw = bgArt.width * sc, bh = bgArt.height * sc;
+    var mx = (bw - W) / 2, my = (bh - H) / 2;
+    var ox = Math.max(-mx, Math.min(mx, (view.x - view.fx) * 0.04)), oy = Math.max(-my, Math.min(my, (view.y - view.fy) * 0.04));
+    g.drawImage(bgArt, -mx + ox, -my + oy, bw, bh);
+    // territoires : nappes de lumière
+    g.imageSmoothingEnabled = true;
+    g.globalAlpha = filtering ? 0.35 : 1;
+    g.drawImage(T.raster, wx(T.x0), wy(T.y0), (T.x1 - T.x0) * view.s, (T.y1 - T.y0) * view.s);
+    g.globalAlpha = 1;
+    // lisières : un halo et un fil de lumière
+    g.lineCap = "round"; g.lineJoin = "round";
+    for (k = 0; k < 8; k++) {
+      if (highlight !== null && highlight !== k) continue;
+      segs(g, T.borders[k], rgba(tints[k][1], highlight === k ? 0.22 : 0.06), 8);
+      segs(g, T.borders[k], rgba(tints[k][2], highlight === k ? 0.9 : 0.3), highlight === k ? 1.6 : 0.8);
+    }
+    // routes et astres : lumière additive
+    g.globalCompositeOperation = "lighter";
+    // grand cycle : celui de la soirée en fil net, l'autre (les autres soirs) à peine visible
+    var tonight = tonightCycle();
+    // une table 3D (clé xyz) a ses cycles tracés en 3D : sur la carte plane ils feraient de grands sauts,
+    // ils se suivent dans la galaxie
+    if (!table.xyz) table.roads.forEach(function (road, ri) {
+      if (road.length < 2) return;
+      var main = tonight === null || ri === tonight;
+      g.beginPath(); road.forEach(function (j, m) { if (m) g.lineTo(sx(j), sy(j)); else g.moveTo(sx(j), sy(j)); });
+      if (main) { g.strokeStyle = "rgba(140,190,255,.06)"; g.lineWidth = 6; g.stroke(); }
+      g.strokeStyle = main ? (filtering ? "rgba(200,225,255,.12)" : "rgba(200,225,255,.38)") : "rgba(200,225,255,.07)";
+      g.lineWidth = main ? 0.9 : 0.7; g.stroke();
+    });
+    var r = planetR(), n = table.xy.length;
+    for (i = 0; i < n; i++) {
+      var on = !filtering || matches(i), x = sx(i), y = sy(i);
+      if (x < -20 || y < -20 || x > W + 20 || y > H + 20) continue;
+      var ss = r * (on && query ? 1.7 : 1) * 3.4;
+      g.globalAlpha = on ? 0.95 : 0.14;
+      g.drawImage(stars[styleOf(i)], x - ss, y - ss, 2 * ss, 2 * ss);
+    }
+    g.globalAlpha = 1; g.globalCompositeOperation = "source-over";
+    var P = new Placer();
+    // ce que la couche vivante étiquette elle-même : on lui garde la place
+    var ls = liveSet();
+    Object.keys(ls).forEach(function (j) { j = +j; P.add({ x: sx(j) - 24, y: sy(j) - 24, w: 230, h: 48 }); });
+    // noms des régions : lettres fines et espacées, halo de la couleur du style
+    var rs = Math.max(12, Math.min(18, 11 + zoomLevel() * 1.3));
+    g.font = font(300, rs); spaced(g, "5px"); g.textAlign = "center"; g.textBaseline = "middle";
+    T.labels.forEach(function (L) {
+      var x = wx(L.x), y = wy(L.y);
+      if (x < -150 || y < -30 || x > W + 150 || y > H + 30) return;
+      if (highlight !== null && highlight !== L.k) return;
+      var text = (table.view.styles[L.k] || "").toUpperCase(), w = g.measureText(text).width + 10, h = rs * 1.6;
+      var box = { x: x - w / 2, y: y - h / 2, w: w, h: h };
+      if (!P.free(box)) return;
+      g.shadowColor = rgba(tints[L.k][1], 0.95); g.shadowBlur = 14;
+      g.fillStyle = "rgba(240,245,255,.82)"; g.fillText(text, x, y);
+      g.shadowBlur = 0; P.add(box);
+    });
+    spaced(g, "0px"); g.textAlign = "left";
+    // noms des astres : seulement en zoomant, sans chevauchement
+    if (zoomLevel() < 1.8 && !query) return;
+    var fs = Math.round(Math.max(10, Math.min(13, 9.5 + Math.log(zoomLevel()) / Math.LN2 * 1.2)) * 2) / 2;
+    if (fs !== widthSize) { widths = {}; widthSize = fs; }
+    g.font = font(400, fs); g.textBaseline = "middle"; g.lineJoin = "round";
+    var budget = Math.round(W * H / 9000), shown = 0;
+    for (var q = 0; q < labelOrder.length && shown < budget; q++) {
+      i = labelOrder[q];
+      if (ls[i] || (filtering && !matches(i))) continue;
+      var x0 = sx(i), y0 = sy(i);
+      if (x0 < 0 || y0 < 0 || x0 > W || y0 > H) continue;
+      var t = shortTitle(i), w0 = widths[i];
+      if (w0 === undefined) w0 = widths[i] = g.measureText(t).width;
+      var rr0 = r + 4, cands = [[x0 + rr0, y0 - fs / 2], [x0 - rr0 - w0, y0 - fs / 2], [x0 - w0 / 2, y0 - rr0 - fs], [x0 - w0 / 2, y0 + rr0]];
+      for (var c = 0; c < 4; c++) {
+        var b = { x: cands[c][0] - 5, y: cands[c][1] - 4, w: w0 + 10, h: fs + 8 };
+        if (b.x < 2 || b.y < 2 || b.x + b.w > W - 2 || b.y + b.h > H - 2 || !P.free(b)) continue;
+        g.lineWidth = 3; g.strokeStyle = "rgba(5,9,16,.7)"; g.strokeText(t, cands[c][0], cands[c][1] + fs / 2);
+        g.fillStyle = "rgba(225,235,250,.78)"; g.fillText(t, cands[c][0], cands[c][1] + fs / 2);
+        P.add(b); shown++; break;
+      }
+    }
+  }
+
+  // ---- lecture : position, énergie, battement, mix ---------------------------------------------
+  function playing() { return !!(live && live.table === tableId && live.current !== null && live.current !== undefined); }
+  function elapsed() {
+    if (!live) return 0;
+    var e = live.elapsed || 0;
+    if (live.state === "playing") e += (Date.now() - liveAt) / 1000;
+    return e;
+  }
+  function bpm() { return playing() ? (table.view.bpm[live.current] || 120) : 120; }
+  // durée du mix : le long fondu de Smart Fades (patch sco-mix) court sur 32 mesures, 96 s au plus ;
+  // Music Assistant passe au morceau suivant au début du mix : il occupe le début du morceau en cours
+  function mixLen() { return Math.min(96, 32 * 4 * 60 / bpm()); }
+  function prevNode() {
+    if (!playing() || !live.trail || live.trail.length < 2) return null;
+    var p = live.trail[live.trail.length - 2];
+    return p === live.current ? null : p;
+  }
+  function loadWave() {
+    if (!playing()) { wave = null; waveKey = ""; return; }
+    var key = tableId + ":" + live.current;
+    if (key === waveKey) return;
+    waveKey = key; wave = null;
+    api("wave?table=" + encodeURIComponent(tableId) + "&index=" + live.current)
+      .then(function (w) { if (waveKey === key && w && w.length) wave = w; }).catch(function () {});
+  }
+  function audioEnergy(t) {
+    if (!playing() || live.state !== "playing") return 0;
+    var d = live.duration || 0;
+    if (wave && d > 0) {
+      var i = Math.floor(t / d * wave.length);
+      if (i >= 0 && i < wave.length) return Math.max(wave[i], wave[Math.min(i + 1, wave.length - 1)]);
+    }
+    return 0.55;   // pas d'enveloppe : le battement seul anime
+  }
+  function ease(p) { return p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2; }
+  function seg2(a, b, t0, t1) {
+    var ax = sx(a), ay = sy(a), bx = sx(b), by = sy(b);
+    ctx.beginPath(); ctx.moveTo(ax + (bx - ax) * t0, ay + (by - ay) * t0); ctx.lineTo(ax + (bx - ax) * t1, ay + (by - ay) * t1); ctx.stroke();
+  }
+  function glowAt(x, y, rad, c, a) {
+    if (a <= 0.01 || rad <= 0) return;
+    var grd = ctx.createRadialGradient(x, y, 0, x, y, rad);
+    grd.addColorStop(0, "rgba(255,255,255," + a + ")"); grd.addColorStop(0.3, rgba(c, a * 0.55)); grd.addColorStop(1, rgba(c, 0));
+    ctx.fillStyle = grd; ctx.fillRect(x - rad, y - rad, rad * 2, rad * 2);
+  }
+
+  // ---- couche vivante : le voyage, le mix, le morceau en cours (chaque image) ----------------------
+  function drawLive(now, dt) {
+    if (!playing()) return;
+    var cur = live.current, t = elapsed(), anim = fxOn && live.state === "playing";
+    var e = audioEnergy(t); energy += (e - energy) * Math.min(1, dt * 10);
+    if (!anim) energy = live.state === "playing" ? 0.4 : 0.2;
+    var beat = t * bpm() / 60, ph = beat - Math.floor(beat), kick = anim ? Math.exp(-ph * 5) : 0;
+    var prev = prevNode(), p = Math.max(0, Math.min(1, t / mixLen())), q = ease(p), mixing = prev !== null && p < 1;
+    var cc = tints[styleOf(cur)][2];
+    ctx.lineCap = "round"; ctx.lineJoin = "round";
+    // 1. le voyage : ce qui a joué, tracé gainé de sombre (bien plus épais que les voies), de plus en plus net vers le présent
+    var tr = (live.trail || []).slice(-40), m = tr.length, k, age;
+    for (k = 1; k < m; k++) {
+      if (mixing && k === m - 1) break;
+      age = k / (m - 1);
+      ctx.globalAlpha = 0.35 + 0.5 * age; ctx.strokeStyle = "#05080f"; ctx.lineWidth = 7; seg2(tr[k - 1], tr[k], 0, 1);
+    }
+    for (k = 1; k < m; k++) {
+      if (mixing && k === m - 1) break;
+      age = k / (m - 1);
+      ctx.globalAlpha = 0.3 + 0.7 * age; ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 3.2; seg2(tr[k - 1], tr[k], 0, 1);
+    }
+    for (k = 0; k < m - 1; k++) {
+      if (tr[k] === cur) continue;
+      ctx.globalAlpha = 0.4 + 0.6 * k / Math.max(1, m - 1);
+      ctx.beginPath(); ctx.arc(sx(tr[k]), sy(tr[k]), 4, 0, 6.2832); ctx.fillStyle = "#fff"; ctx.fill();
+      ctx.lineWidth = 2; ctx.strokeStyle = "#05080f"; ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    // 2. le mix : l'arête précédent → en cours s'allume, un vaisseau la parcourt pendant le fondu
+    if (mixing) {
+      ctx.globalAlpha = 0.25 + 0.35 * energy; ctx.strokeStyle = rgba(cc, 1); ctx.lineWidth = 10 + 8 * energy; seg2(prev, cur, 0, q);
+      ctx.globalAlpha = 0.85; ctx.strokeStyle = "#05080f"; ctx.lineWidth = 7; seg2(prev, cur, 0, q);
+      ctx.globalAlpha = 1; ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 3.2; seg2(prev, cur, 0, q);
+      ctx.globalAlpha = 0.35; ctx.lineWidth = 1.2; ctx.setLineDash([3, 6]); seg2(prev, cur, q, 1); ctx.setLineDash([]);
+      var hx = sx(prev) + (sx(cur) - sx(prev)) * q, hy = sy(prev) + (sy(cur) - sy(prev)) * q;
+      ctx.globalAlpha = 1; ctx.globalCompositeOperation = "lighter";
+      glowAt(hx, hy, 14 + 18 * energy + 10 * kick, cc, 0.85);
+      glowAt(sx(prev), sy(prev), (10 + 18 * energy) * (1 - q), tints[styleOf(prev)][2], 0.6 * (1 - q));
+      ctx.globalCompositeOperation = "source-over";
+      ctx.beginPath(); ctx.arc(sx(prev), sy(prev), 9 * (1 - q) + 4, 0, 6.2832); ctx.lineWidth = 1.5; ctx.strokeStyle = "rgba(255,255,255," + (0.9 * (1 - q) + 0.2) + ")"; ctx.stroke();
+    } else if (prev !== null) {
+      ctx.globalAlpha = 0.85; ctx.strokeStyle = "#05080f"; ctx.lineWidth = 7; seg2(prev, cur, 0, 1);
+      ctx.globalAlpha = 1; ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 3.2; seg2(prev, cur, 0, 1);
+    }
+    // 3. le cap : vers le suivant (et celui d'après), une impulsion par battement
+    var nx = live.next, n2 = live.next2, nextLabel = null;
+    if (nx != null && nx !== cur) {
+      if (n2 != null && n2 !== nx && n2 !== cur) { ctx.globalAlpha = 0.35; ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.3; ctx.setLineDash([2, 6]); seg2(nx, n2, 0, 1); }
+      ctx.globalAlpha = 0.75; ctx.lineWidth = 1.6; ctx.setLineDash([2, 5]); seg2(cur, nx, 0, 1); ctx.setLineDash([]);
+      if (anim) {
+        var px = sx(cur) + (sx(nx) - sx(cur)) * ph, py = sy(cur) + (sy(nx) - sy(cur)) * ph;
+        ctx.globalAlpha = 1; ctx.globalCompositeOperation = "lighter"; glowAt(px, py, 6 + 6 * kick, cc, 0.5 * kick + 0.15); ctx.globalCompositeOperation = "source-over";
+      }
+      ctx.globalAlpha = 1; ctx.beginPath(); ctx.arc(sx(nx), sy(nx), 7, 0, 6.2832); ctx.lineWidth = 1.5; ctx.strokeStyle = "rgba(255,255,255,.85)";
+      ctx.setLineDash([3, 3]); ctx.stroke(); ctx.setLineDash([]);
+      nextLabel = nx;
+    }
+    // 4. le morceau en cours : cible, battement, énergie réelle du son
+    var x = sx(cur), y = sy(cur), mixIn = mixing ? Math.max(0.3, q) : 1;
+    ctx.globalAlpha = 1; ctx.globalCompositeOperation = "lighter";
+    glowAt(x, y, (16 + 42 * energy) * (1 + 0.35 * kick) * mixIn, cc, 0.55 * mixIn);
+    ctx.globalCompositeOperation = "source-over";
+    if (anim && Math.floor(beat) !== lastBeat) { lastBeat = Math.floor(beat); rings.push({ t0: now, e: energy }); }
+    rings = rings.filter(function (r) { return now - r.t0 < 1500; });
+    rings.forEach(function (r) {
+      var a = (now - r.t0) / 1500;
+      ctx.beginPath(); ctx.arc(x, y, 10 + (40 + 60 * r.e) * a, 0, 6.2832);
+      ctx.lineWidth = 1.5 - a; ctx.strokeStyle = "rgba(255,255,255," + ((1 - a) * (0.2 + 0.5 * r.e)) + ")"; ctx.stroke();
+    });
+    var R = 11 + 3 * kick;
+    ctx.lineWidth = 2; ctx.strokeStyle = "rgba(255,255,255," + (0.5 + 0.5 * mixIn) + ")";
+    ctx.beginPath(); ctx.arc(x, y, R * mixIn, 0, 6.2832); ctx.stroke();
+    ctx.lineWidth = 1; ctx.strokeStyle = "rgba(255,255,255,.5)";
+    ctx.beginPath(); ctx.arc(x, y, R + 7, 0, 6.2832); ctx.stroke();
+    ctx.beginPath();
+    for (k = 0; k < 4; k++) { var ang = k * Math.PI / 2 + Math.PI / 4; ctx.moveTo(x + Math.cos(ang) * (R + 10), y + Math.sin(ang) * (R + 10)); ctx.lineTo(x + Math.cos(ang) * (R + 16), y + Math.sin(ang) * (R + 16)); }
+    ctx.lineWidth = 1.5; ctx.strokeStyle = "rgba(255,255,255,.8)"; ctx.stroke();
+    ctx.beginPath(); ctx.arc(x, y, 4, 0, 6.2832); ctx.fillStyle = "#fff"; ctx.fill();
+    var LP = new Placer();
+    LP.add({ x: x - 30, y: y - 30, w: 60, h: 60 });
+    label(cur, live.state === "playing" ? "EN COURS" : "EN PAUSE", true, LP);
+    if (nextLabel !== null) label(nextLabel, "ENSUITE", false, LP);
+    liveLP = LP;
+  }
+  // étiquette de la couche vivante : petit titre de rubrique au-dessus, nom encadré
+  // place : à droite, à gauche, au-dessus, au-dessous, la première position libre (sinon à droite)
+  function label(i, kicker, strong, LP) {
+    var t = table.view.title[i] || "—", x = sx(i), y = sy(i), size = strong ? 14 : 12;
+    ctx.font = font(700, size);
+    var w = ctx.measureText(t).width + size * 1.1, h = size * 1.76, top = 12;
+    var cands = [[x + 24, y], [x - 24 - w, y], [x - w / 2, y - 26 - h / 2], [x - w / 2, y + 30 + h / 2]], pick = null;
+    for (var c = 0; c < 4 && pick === null; c++) {
+      var r = { x: cands[c][0], y: cands[c][1] - h / 2 - top, w: w, h: h + top };
+      if (r.x < 4 || r.x + r.w > W - 4 || r.y < 4 || r.y + r.h > H - 4) continue;
+      if (!LP || LP.free(r)) { pick = cands[c]; if (LP) LP.add(r); }
+    }
+    if (pick === null) pick = x + 24 + w < W - 4 ? cands[0] : cands[1];
+    var b = boxLabel(ctx, t, pick[0], pick[1], size, { left: true, weight: strong ? 600 : 500, stroke: strong ? "rgba(255,255,255,.75)" : "rgba(255,255,255,.3)" });
+    ctx.font = font(700, 9.5); spaced(ctx, "1.6px"); ctx.textBaseline = "bottom"; ctx.fillStyle = "rgba(220,230,245,.75)";
+    ctx.lineWidth = 3; ctx.strokeStyle = "rgba(5,9,16,.85)"; ctx.strokeText(kicker, b.x + 1, b.y - 2); ctx.fillText(kicker, b.x + 1, b.y - 2);
+    spaced(ctx, "0px"); ctx.textBaseline = "middle";
+  }
+
+  // ---- image finale ------------------------------------------------------------------------------
+  var last = 0, liveLP = null;
+  function frame(now) {
+    requestAnimationFrame(frame);
+    if (document.hidden || !W || !table || !terr) return;
+    var anim = playing() && live.state === "playing";
+    if (!dirty && !again && !anim) return;
+    var gap = now - last;
+    if (gap < 33) return;                                   // ~30 images/s, léger pour le Portal
+    if (!dirty && !again && !fxOn && gap < 1000) return;    // sans animations : une image par seconde suffit
+    var dt = Math.min(0.1, gap / 1000); last = now;
+    if (dirty) drawBase();
+    again = false;
+    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = "source-over";
+    ctx.drawImage(base, 0, 0);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    liveLP = null; drawLive(now, dt);
+    if (selected !== null && !(playing() && selected === live.current)) {
+      ctx.globalAlpha = 1; ctx.beginPath(); ctx.arc(sx(selected), sy(selected), planetR() + 6, 0, 6.2832);
+      ctx.lineWidth = 2; ctx.strokeStyle = "#fff"; ctx.stroke();
+      label(selected, styleName(selected), false, liveLP);
+    }
+    progress();
+  }
+  function progress() {
+    var d = live && live.duration, on = playing();
+    $("bar").style.width = on && d ? Math.min(100, elapsed() / d * 100).toFixed(2) + "%" : "0";
+    $("mixbar").style.width = on && d && prevNode() !== null ? Math.min(100, mixLen() / d * 100).toFixed(2) + "%" : "0";
+  }
+
+  // ---- interface ---------------------------------------------------------------------------------
+  function renderTables() {
+    var box = $("tables"); box.innerHTML = "";
+    tables.forEach(function (t) {
+      var b = document.createElement("button"); b.textContent = t.playlist; b.className = t.id === tableId ? "on" : "";
+      b.onclick = function () { loadTable(t.id); };
+      box.appendChild(b);
+    });
+    box.style.display = tables.length > 1 ? "inline-flex" : "none";
+  }
+  function renderLegend() {
+    var box = $("legend"); box.innerHTML = "";
+    if (!table) return;
+    var v = table.view, counts = v.styles.map(function () { return 0; });
+    v.style.forEach(function (k) { counts[k < 7 ? k : 7]++; });
+    v.styles.forEach(function (name, k) {
+      if (!counts[k]) return;
+      var b = document.createElement("button");
+      b.className = "chip" + (highlight === k ? " on" : (highlight !== null ? " off" : ""));
+      b.innerHTML = '<span class="sw"></span><span></span><span class="n"></span>';
+      b.children[0].style.background = col(k); b.children[1].textContent = name; b.children[2].textContent = counts[k];
+      b.onclick = function () { highlight = highlight === k ? null : k; renderLegend(); dirty = true; };
+      box.appendChild(b);
+    });
+  }
+  function roadName(i) {
+    var names = table.view.road_names || [];
+    for (var r = 0; r < table.roads.length; r++) if (table.roads[r].indexOf(i) >= 0) return names[r] || "";
+    return "";
+  }
+  function showCard(i) {
+    selected = i; again = true; dirty = true;
+    var v = table.view, c = $("card");
+    if (i === null) { c.style.display = "none"; return; }
+    var isCur = playing() && live.current === i;
+    c.innerHTML = "";
+    var kk = document.createElement("div"); kk.className = "kicker"; kk.textContent = styleName(i); c.appendChild(kk);
+    var h = document.createElement("h2"); h.textContent = v.title[i] || "—"; c.appendChild(h);
+    var a = document.createElement("div"); a.className = "muted"; a.textContent = v.artist[i] || ""; c.appendChild(a);
+    var s = document.createElement("div"); s.className = "row";
+    s.innerHTML = '<span class="sw"></span><span></span>';
+    s.children[0].style.background = col(styleOf(i)); s.children[1].textContent = v.top3[i].join(" · ");
+    c.appendChild(s);
+    var m = document.createElement("div"); m.className = "row muted";
+    m.textContent = String(v.bpm[i]).replace(".", ",") + " BPM · " + v.camelot[i];
+    c.appendChild(m);
+    var act = document.createElement("div"); act.className = "actions";
+    var play = document.createElement("button"); play.className = "btn primary";
+    play.textContent = isCur ? "En cours" : "▶ Jouer maintenant"; play.disabled = isCur;
+    play.onclick = function () { playTrack(i, play); };
+    var close = document.createElement("button"); close.className = "btn"; close.textContent = "Fermer";
+    close.onclick = function () { showCard(null); };
+    act.appendChild(play); act.appendChild(close); c.appendChild(act);
+    c.style.display = "block";
+  }
+  function playTrack(i, btn) {
+    btn.disabled = true; btn.textContent = "Lancement…";
+    api("play", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ table: tableId, index: i }) })
+      .then(function (r) { toast((r.dry_run ? "Simulation : " : "Lancé sur ") + r.queue); showCard(null); setTimeout(poll, 1500); })
+      .catch(function (e) { toast("Échec : " + e.message); btn.disabled = false; btn.textContent = "▶ Jouer maintenant"; });
+  }
+  function renderNow(q) {
+    var el = $("now");
+    if (!q) { el.innerHTML = '<span class="muted">Aucun lecteur disponible</span>'; return; }
+    el.innerHTML = "";
+    var icon = q.state === "playing" ? "▶ " : (q.state === "paused" ? "❚❚ " : "■ ");
+    var b = document.createElement("b"); b.textContent = icon + (q.title || "Rien en cours"); el.appendChild(b);
+    var rest = document.createElement("span"); rest.className = "muted";
+    var bits = [" · " + q.name];
+    if (live && live.table && live.table !== tableId) bits.push(" · sur l'autre carte");
+    else if (playing() && live.next !== null && live.next !== undefined) bits.push(" · ensuite : " + (table.view.title[live.next] || "?"));
+    else if (q.title && !live) bits.push(" · hors carte");
+    rest.textContent = bits.join(""); el.appendChild(rest);
+  }
+
+  // ---- données ----------------------------------------------------------------------------------
+  function loadTable(id) {
+    return api("table?id=" + encodeURIComponent(id)).then(function (t) {
+      if (!t.view) throw new Error("table sans données d'affichage : relancer « sco-mix routes » puis « push »");
+      message("Tracé de la carte…");
+      return new Promise(function (ok) { setTimeout(function () {   // laisse le message s'afficher pendant le calcul
+        table = t; tableId = id; selected = null; highlight = null; query = ""; $("q").value = ""; $("card").style.display = "none";
+        rings = []; waveKey = ""; widths = {};
+        labelOrder = t.xy.map(function (p, i) { return i; }).sort(function (a, b) { return hash(a, 7) - hash(b, 7); });
+        var t0 = Date.now();
+        if (!bgArt) bgArt = buildBg();
+        var t1 = Date.now();
+        terr = buildTerrain();
+        if (window.console) console.info("carte tracée : fond " + (t1 - t0) + " ms, territoires " + (Date.now() - t1) + " ms");
+        renderTables(); renderLegend(); fit(); loadWave(); message(""); again = true;
+        ok();
+      }, 30); });
+    }).catch(function (e) { message("Carte illisible : " + e.message); });
+  }
+  function poll() {
+    if (document.hidden) return;
+    api("state").then(function (s) {
+      tables = s.tables;
+      var was = (playing() ? live.current + "/" + live.next : "") + "/" + tonightCycle();
+      live = s.queues.filter(function (q) { return q.table; })[0] || null; liveAt = Date.now();
+      if (DEMO && live) {   // ?demo : anime le morceau en cours comme s'il jouait, depuis le début du mix (rien ne sort du WiiM)
+        live.state = "playing"; live.elapsed = ((Date.now() - DEMO) / 1000) % (live.duration || 300);
+      }
+      if (!tableId && tables.length) return loadTable(live ? live.table : tables[0].id).then(function () { renderNow(s.queues[0]); });
+      renderTables(); loadWave(); again = true;
+      if ((playing() ? live.current + "/" + live.next : "") + "/" + tonightCycle() !== was) dirty = true;   // étiquettes réservées pour la couche vivante
+      var cur = playing() ? live.current : null;
+      // le morceau a changé, la carte est zoomée et personne n'y touche depuis 20 s : on le suit
+      if (cur !== null && lastCurrent !== null && cur !== lastCurrent && view.s > view.fit * 1.3 && Date.now() - lastTouch > 20000) centerOn(cur);
+      lastCurrent = cur;
+      renderNow(s.queues[0]); if (table) message("");
+    }).catch(function (e) { if (!table) message("Suiveur injoignable : " + e.message); });
+  }
+
+  // ---- gestes : glisser, pincer, toucher un point ------------------------------------------------
+  var pts = {}, gesture = null;
+  function pos(e) { var r = canvas.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+  function hit(p) {
+    var best = null, bd = 26 * 26;
+    for (var i = 0; i < table.xy.length; i++) {
+      if ((highlight !== null || query) && !matches(i)) continue;
+      var dx = sx(i) - p.x, dy = sy(i) - p.y, d = dx * dx + dy * dy;
+      if (d < bd) { bd = d; best = i; }
+    }
+    return best;
+  }
+  canvas.addEventListener("pointerdown", function (e) {
+    canvas.setPointerCapture(e.pointerId); pts[e.pointerId] = pos(e); lastTouch = Date.now();
+    var ids = Object.keys(pts);
+    if (ids.length === 1) gesture = { kind: "pan", start: pos(e), t: Date.now(), moved: false };
+    else if (ids.length === 2) {
+      var a = pts[ids[0]], b = pts[ids[1]];
+      gesture = { kind: "pinch", d: Math.hypot(a.x - b.x, a.y - b.y), moved: true };
+    }
+  });
+  canvas.addEventListener("pointermove", function (e) {
+    if (!pts[e.pointerId] || !table) return;
+    var p = pos(e), prev = pts[e.pointerId]; pts[e.pointerId] = p; lastTouch = Date.now();
+    var ids = Object.keys(pts);
+    if (gesture && gesture.kind === "pan" && ids.length === 1) {
+      if (Math.hypot(p.x - gesture.start.x, p.y - gesture.start.y) > 8) gesture.moved = true;
+      if (gesture.moved) { view.x += p.x - prev.x; view.y += p.y - prev.y; dirty = true; }
+    } else if (gesture && gesture.kind === "pinch" && ids.length === 2) {
+      var a = pts[ids[0]], b = pts[ids[1]], d = Math.hypot(a.x - b.x, a.y - b.y);
+      if (gesture.d) zoomAt((a.x + b.x) / 2, (a.y + b.y) / 2, d / gesture.d);
+      gesture.d = d;
+    }
+  });
+  function up(e) {
+    if (!pts[e.pointerId]) return;
+    var p = pos(e); delete pts[e.pointerId];
+    if (gesture && gesture.kind === "pan" && !gesture.moved && Date.now() - gesture.t < 500 && table) {
+      var now = Date.now(), i = hit(p);
+      if (up.last && now - up.last < 300 && i === null) zoomAt(p.x, p.y, 2);   // double toucher dans le vide : zoom
+      up.last = now;
+      showCard(i);
+    }
+    if (!Object.keys(pts).length) gesture = null;
+  }
+  canvas.addEventListener("pointerup", up);
+  canvas.addEventListener("pointercancel", function (e) { delete pts[e.pointerId]; gesture = null; });
+  canvas.addEventListener("wheel", function (e) {
+    e.preventDefault(); lastTouch = Date.now(); var p = pos(e); zoomAt(p.x, p.y, e.deltaY < 0 ? 1.15 : 1 / 1.15);
+  }, { passive: false });
+
+  $("fit").onclick = function () { lastTouch = Date.now(); fit(); };
+  $("fx").onclick = function () {
+    fxOn = !fxOn; this.className = "btn" + (fxOn ? " on" : ""); rings = []; again = true;
+    try { localStorage.setItem("scomix-fx", fxOn ? "1" : "0"); } catch (e) {}
+  };
+  $("center").onclick = function () {
+    lastTouch = 0;
+    if (live && live.table && live.table !== tableId) { loadTable(live.table).then(function () { if (live.current != null) centerOn(live.current, view.fit * 3); }); return; }
+    if (playing()) centerOn(live.current, view.s < view.fit * 2.5 ? view.fit * 3 : null);
+    else toast("Rien de la carte en cours");
+  };
+  $("q").addEventListener("input", function () {
+    query = this.value.trim().toLowerCase(); dirty = true;
+    if (query && table) {
+      var hits = []; for (var i = 0; i < table.xy.length; i++) if (matches(i)) hits.push(i);
+      if (hits.length === 1) { centerOn(hits[0], view.fit * 3); showCard(hits[0]); }
+      else toast(hits.length ? hits.length + " morceaux trouvés" : "Aucun morceau trouvé");
+    }
+  });
+  window.addEventListener("resize", function () { resize(); if (!lastTouch) fit(); });
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) { poll(); again = true; } });
+
+  try { fxOn = localStorage.getItem("scomix-fx") !== "0"; } catch (e) {}
+  $("fx").className = "btn" + (fxOn ? " on" : "");
+  readColors(); resize(); poll(); setInterval(poll, 3000); requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

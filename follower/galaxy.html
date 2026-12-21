@@ -1,0 +1,937 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Galaxie sco-mix</title>
+<style>
+html, body, canvas { touch-action: none; }
+/* Galaxie : la carte des morceaux en 3D, à regarder plutôt qu'à toucher. Chaque morceau est un astre de la
+   couleur de son style Discogs-EffNet (palette validée du panneau : 7 styles dans l'ordre fixe + « Autres »),
+   chaque style une nébuleuse, le grand cycle de la soirée un fil de lumière. La caméra suit le morceau en
+   cours et, pendant le mix, voyage sur l'arête précédent → en cours. Rémanence façon Milkdrop (feedback). */
+html, body { margin: 0; height: 100%; overflow: hidden; background: #03060c; }
+body { font: 15px/1.4 "Roboto Condensed", "Avenir Next Condensed", "Arial Narrow", "sans-serif-condensed", "Roboto", sans-serif; color: #eef2f7; }
+body.idle { cursor: none; }
+canvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; display: block; }
+#title { position: fixed; left: 34px; bottom: 30px; max-width: calc(50% - 110px); opacity: 0; transition: opacity 2.5s ease; pointer-events: none;
+  text-shadow: 0 0 12px rgba(0,0,0,.9), 0 0 2px rgba(0,0,0,.9); }
+#title.on { opacity: 1; }
+#title small { display: block; font-size: 10px; letter-spacing: .32em; text-transform: uppercase; color: rgba(205,220,240,.62); margin-bottom: 4px; }
+#title b { display: block; font-weight: 300; font-size: 22px; letter-spacing: .06em; color: rgba(240,245,255,.9); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#title span { display: block; font-size: 13px; letter-spacing: .12em; color: rgba(190,205,225,.66); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* décompte avant le mix, façon centre de contrôle : 10 … 1, puis « décollage » */
+#count { position: fixed; left: 0; right: 0; bottom: 26px; text-align: center; pointer-events: none; opacity: 0; transition: opacity .8s ease;
+  text-shadow: 0 0 18px rgba(150,190,255,.55), 0 0 3px rgba(0,0,0,.9); }
+#count.on { opacity: 1; }
+#count small { display: block; font-size: 10px; letter-spacing: .42em; text-transform: uppercase; color: rgba(205,220,240,.66); margin-bottom: 2px; }
+#count b { display: inline-block; font-weight: 200; font-size: 68px; line-height: 1; letter-spacing: .04em; color: rgba(242,247,255,.95);
+  font-variant-numeric: tabular-nums; animation: tick .9s cubic-bezier(.2,.7,.3,1); }
+#count.lift b { font-size: 30px; letter-spacing: .5em; text-transform: uppercase; animation: lift 2.6s ease forwards; }
+@keyframes tick { from { transform: scale(1.35); opacity: .2; } to { transform: scale(1); opacity: 1; } }
+@keyframes lift { 0% { transform: translateY(0); opacity: 1; letter-spacing: .5em; } 100% { transform: translateY(-26px); opacity: 0; letter-spacing: .9em; } }
+#msg { position: fixed; top: 0; left: 0; right: 0; bottom: 0; display: none; align-items: center; justify-content: center; flex-direction: column;
+  padding: 24px; text-align: center; color: #93a0b2; letter-spacing: .08em; text-transform: uppercase; font-size: 13px; }
+#msg a { color: #eef2f7; margin-top: 14px; border: 1px solid rgba(255,255,255,.25); padding: 8px 14px; border-radius: 4px; text-decoration: none; }
+#dbg { position: fixed; right: 10px; top: 8px; font: 11px/1.3 monospace; color: rgba(200,215,235,.7); white-space: pre; pointer-events: none; }
+</style>
+</head>
+<body>
+<canvas id="gl" role="img" aria-label="Galaxie des morceaux : astres par style, nébuleuses, fil du grand cycle et voyage du mix en cours"></canvas>
+<div id="title"><small id="tk"></small><b id="tt"></b><span id="ta"></span></div>
+<div id="count"><small id="ck"></small><b id="cn"></b></div>
+<div id="msg"></div>
+<div id="dbg"></div>
+<script>
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  var QS = location.search;
+  function param(name, def) {
+    var m = new RegExp("[?&]" + name + "(?:=([^&]*))?(?:&|$)").exec(QS);
+    if (!m) return def;
+    return m[1] === undefined || m[1] === "" ? true : decodeURIComponent(m[1]);
+  }
+  // ?demo[=secondes par morceau] : parcourt le cycle comme si la soirée jouait, sans rien envoyer au lecteur
+  var DEMO = param("demo", false), SIM_DUR = DEMO === true ? 150 : Math.max(20, +DEMO || 150);
+  var QUALITY = Math.max(0.3, Math.min(1, +param("q", 1) || 1));     // échelle de rendu (0,6 pour un appareil faible)
+  var FPS = Math.max(10, Math.min(60, +param("fps", 30) || 30));     // ~30 images/s, léger pour le Portal
+  var DEBUG = !!param("debug", false), WANT_TABLE = param("table", null), SHOW_TITLE = param("title", "1") !== "0";
+
+  // palette catégorielle validée (panel.html) : 7 styles dans l'ordre fixe, puis « Autres »
+  var PALETTE = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#7a7264"];
+  function rgb(hex) { var n = parseInt(hex.slice(1), 16); return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255]; }
+  function lighten(c, f) { return [c[0] + (1 - c[0]) * f, c[1] + (1 - c[1]) * f, c[2] + (1 - c[2]) * f]; }
+  var COL = PALETTE.map(rgb), STAR = COL.map(function (c) { return lighten(c, 0.22); }), LIGHT = COL.map(function (c) { return lighten(c, 0.4); }), PALE = COL.map(function (c) { return lighten(c, 0.62); });
+
+  function api(path) {
+    return fetch("api/" + path).then(function (r) {
+      return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || r.status); return j; });
+    });
+  }
+  function message(text, link) {
+    var m = $("msg"); m.innerHTML = "";
+    if (!text) { m.style.display = "none"; return; }
+    var s = document.createElement("div"); s.textContent = text; m.appendChild(s);
+    if (link) { var a = document.createElement("a"); a.href = "carte"; a.textContent = link; m.appendChild(a); }
+    m.style.display = "flex";
+  }
+
+  // ---- bruit (profondeur provisoire, texture des nébuleuses) ------------------------------------
+  function imul(a, b) { return Math.imul ? Math.imul(a, b) : ((a * (b >>> 16) << 16) + a * (b & 65535)) | 0; }
+  function hash(x, y) {
+    var h = (imul(x | 0, 374761393) + imul(y | 0, 668265263)) | 0;
+    h = imul(h ^ (h >>> 13), 1274126177); h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+  }
+  function vnoise(x, y, per) {
+    var ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy;
+    function h(a, b) { if (per) { a = ((a % per) + per) % per; b = ((b % per) + per) % per; } return hash(a, b); }
+    var a = h(ix, iy), b = h(ix + 1, iy), c = h(ix, iy + 1), d = h(ix + 1, iy + 1);
+    var ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+    return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+  }
+  function fbm(x, y) {
+    var s = 0, a = 0.5, f = 1;
+    for (var o = 0; o < 4; o++) { s += a * vnoise(x * f + o * 17.3, y * f - o * 9.1); f *= 2.03; a *= 0.5; }
+    return s / 0.9375;
+  }
+
+  // ---- petite algèbre 4×4 (colonnes, comme WebGL) -----------------------------------------------
+  function perspective(fovy, asp, n, f) {
+    var t = 1 / Math.tan(fovy / 2), m = new Float32Array(16);
+    m[0] = t / asp; m[5] = t; m[10] = (f + n) / (n - f); m[11] = -1; m[14] = 2 * f * n / (n - f); return m;
+  }
+  function sub(a, b) { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
+  function add(a, b) { return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]; }
+  function scl(a, s) { return [a[0] * s, a[1] * s, a[2] * s]; }
+  function lerp3(a, b, t) { return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]; }
+  function dot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+  function cross(a, b) { return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; }
+  function len(a) { return Math.sqrt(dot(a, a)); }
+  function norm(a) { var l = len(a); return l > 1e-9 ? scl(a, 1 / l) : [0, 0, 1]; }
+  function lookAt(e, c, up) {
+    var z = norm(sub(e, c)), x = norm(cross(up, z)), y = cross(z, x), m = new Float32Array(16);
+    m[0] = x[0]; m[4] = x[1]; m[8] = x[2]; m[12] = -dot(x, e);
+    m[1] = y[0]; m[5] = y[1]; m[9] = y[2]; m[13] = -dot(y, e);
+    m[2] = z[0]; m[6] = z[1]; m[10] = z[2]; m[14] = -dot(z, e);
+    m[15] = 1; return { m: m, right: x, up: y };
+  }
+  function mul(a, b) {
+    var o = new Float32Array(16);
+    for (var c = 0; c < 4; c++) for (var r = 0; r < 4; r++) {
+      var s = 0; for (var k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k];
+      o[c * 4 + r] = s;
+    }
+    return o;
+  }
+  function smooth(e0, e1, x) { var t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); }
+  function ease(p) { return p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2; }
+
+  // ---- WebGL --------------------------------------------------------------------------------------
+  var canvas = $("gl"), gl = null;
+  try {
+    var opts = { alpha: false, antialias: false, depth: false, stencil: false, premultipliedAlpha: false, preserveDrawingBuffer: false };
+    gl = canvas.getContext("webgl", opts) || canvas.getContext("experimental-webgl", opts);
+  } catch (e) { gl = null; }
+  if (!gl) { message("Cette vue demande WebGL, que ce navigateur n'offre pas.", "Ouvrir la carte"); return; }
+  canvas.addEventListener("webglcontextlost", function (e) { e.preventDefault(); }, false);
+  canvas.addEventListener("webglcontextrestored", function () { location.reload(); }, false);
+
+  var HEAD = "precision mediump float;\n";
+  var VS_QUAD = "attribute vec2 aXY; varying vec2 vUv; void main(){ vUv = aXY*0.5+0.5; gl_Position = vec4(aXY,0.,1.); }";
+  // rémanence : l'image précédente, un peu zoomée, tournée, ondulée, qui s'éteint
+  var FS_WARP = HEAD + [
+    "uniform sampler2D uPrev, uScene; uniform float uZoom, uRot, uDecay, uTime, uWave, uFeed; uniform vec3 uTint; varying vec2 vUv;",
+    "void main(){",
+    "  vec2 p = vUv-0.5; float c = cos(uRot), s = sin(uRot);",
+    "  p = mat2(c,-s,s,c)*p/uZoom;",
+    "  p += uWave*vec2(sin(p.y*9.+uTime*.7)+sin(p.x*5.-uTime*.4), cos(p.x*8.-uTime*.6)+cos(p.y*4.+uTime*.3));",
+    "  vec3 col = texture2D(uPrev, p+0.5).rgb;",
+    "  col = col*uTint*uDecay + texture2D(uScene, vUv).rgb*(1.-uDecay)*uFeed;",
+    "  gl_FragColor = vec4(max(col - 1.5/255., 0.), 1.);",
+    "}"].join("\n");
+  // image finale : rémanence + nébuleuses (basse définition, adoucies), exposition pilotée par l'énergie
+  var FS_PRESENT = HEAD + [
+    "uniform sampler2D uFb, uNeb, uScene; uniform float uExpo, uNebGain, uTrail, uTime; uniform vec2 uRes; varying vec2 vUv;",
+    "float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233)))*43758.5453); }",
+    "void main(){",
+    "  vec3 c = texture2D(uScene, vUv).rgb + texture2D(uFb, vUv).rgb*uTrail + texture2D(uNeb, vUv).rgb*uNebGain;",
+    "  c = vec3(1.)-exp(-c*uExpo);",
+    "  vec2 q = vUv-0.5; c *= 1.-0.62*dot(q,q)*1.6;",
+    "  c += vec3(0.010,0.016,0.030);",
+    "  c += (h(gl_FragCoord.xy+fract(uTime)*91.)-0.5)*(2.5/255.);",
+    "  gl_FragColor = vec4(c,1.);",
+    "}"].join("\n");
+  // astres : un point par morceau, cœur blanc et couronne de la couleur du style
+  var VS_STAR = [
+    "attribute vec3 aPos; attribute vec3 aCol; attribute float aSeed;",
+    "uniform mat4 uVP; uniform float uScale, uTime, uEnergy, uBright, uMaxPt, uR2; uniform vec3 uCur;",
+    "varying vec3 vCol; varying float vA;",
+    "void main(){",
+    "  vec4 p = uVP*vec4(aPos,1.); gl_Position = p;",
+    "  float d = max(p.w, 0.05); vec3 dc = aPos-uCur; float near = exp(-dot(dc,dc)/uR2);",
+    "  float tw = 0.78+0.22*sin(uTime*(0.9+aSeed*2.3)+aSeed*40.);",
+    "  float sz = uScale*0.16*(1.+near*(0.5+1.4*uEnergy))/d;",
+    "  gl_PointSize = clamp(sz, 2., uMaxPt);",
+    "  vA = tw*uBright*(0.55+0.9*near*(0.4+uEnergy))*min(1., sz/2.)*smoothstep(0.15, 0.9, d);",
+    "  vCol = aCol;",
+    "}"].join("\n");
+  var FS_STAR = HEAD + [
+    "varying vec3 vCol; varying float vA;",
+    "void main(){",
+    "  vec2 c = gl_PointCoord-0.5; float r2 = dot(c,c)*4.;",
+    "  float core = exp(-r2*22.), halo = exp(-r2*4.)*(1.-smoothstep(0.6,1.,r2));",
+    "  gl_FragColor = vec4((vCol*(halo*1.1+core*0.6)+vec3(core)*0.45)*vA, 1.);",
+    "}"].join("\n");
+  // ciel lointain : étoiles fixes à l'infini (rotation seule)
+  var VS_SKY = [
+    "attribute vec3 aPos; attribute float aSeed; uniform mat4 uVP; uniform float uTime, uBright; varying float vA; varying float vB;",
+    "void main(){",
+    "  vec4 p = uVP*vec4(aPos,1.); gl_Position = p.xyww;",
+    "  float m = aSeed*aSeed*aSeed; gl_PointSize = 1.+2.4*m;",
+    "  vA = (0.18+0.75*m)*(0.75+0.25*sin(uTime*(0.5+aSeed*3.)+aSeed*70.))*uBright; vB = fract(aSeed*13.7);",
+    "}"].join("\n");
+  var FS_SKY = HEAD + "varying float vA; varying float vB; void main(){ vec2 c = gl_PointCoord-0.5; float g = exp(-dot(c,c)*14.);" +
+    " gl_FragColor = vec4(mix(vec3(1.), vec3(.72,.83,1.), step(.8,vB))*g*vA, 1.); }";
+  // panneaux face caméra : nébuleuses (bruit), halos, anneaux du battement
+  var VS_SPRITE = [
+    "attribute vec3 aC; attribute vec2 aCorner; attribute float aSize; attribute vec4 aCol; attribute vec2 aMS;",
+    "uniform mat4 uVP; uniform vec3 uRight, uUp, uEye;",
+    "varying vec2 vUv; varying vec4 vCol; varying float vMode, vSeed, vFade;",
+    "void main(){",
+    "  vec3 w = aC + (uRight*aCorner.x + uUp*aCorner.y)*aSize;",
+    "  gl_Position = uVP*vec4(w,1.); vUv = aCorner; vCol = aCol; vMode = aMS.x; vSeed = aMS.y;",
+    "  float dc = distance(aC, uEye); vFade = aMS.x < 1.5 ? smoothstep(aSize*0.35, aSize*1.5, dc) : 1.;",   // un halo qu'on traverse s'efface
+    "}"].join("\n");
+  var FS_SPRITE = HEAD + [
+    "uniform sampler2D uNoise; uniform float uTime;",
+    "varying vec2 vUv; varying vec4 vCol; varying float vMode, vSeed, vFade;",
+    "void main(){",
+    "  float r2 = dot(vUv,vUv), r = sqrt(r2); vec3 col;",
+    "  if (vMode < 0.5) {",
+    "    vec2 uv = vUv*0.42+vec2(vSeed, vSeed*1.7);",
+    "    float n = texture2D(uNoise, uv+uTime*vec2(0.0035,0.002)).r;",
+    "    float n2 = texture2D(uNoise, uv*2.3-uTime*vec2(0.003,-0.004)+0.37).r;",
+    "    float den = exp(-r2*3.2)*(1.-smoothstep(0.7,1.,r))*(0.18+2.2*n*n*n2);",
+    "    col = vCol.rgb*den*vCol.a*vFade;",
+    "  } else if (vMode < 1.5) {",
+    "    float g = (exp(-r2*14.)*0.8+0.3*exp(-r2*4.))*(1.-smoothstep(0.6,1.,r));",
+    "    col = mix(vCol.rgb, vec3(1.), exp(-r2*60.))*g*vCol.a*vFade;",
+    "  } else if (vMode < 2.5) {",
+    "    float e = r-0.8; float g = exp(-e*e*420.)+0.3*exp(-e*e*40.);",
+    "    col = vCol.rgb*g*vCol.a*(1.-smoothstep(0.92,1.,r));",
+    "  } else {",   // porte du tempo : un anneau fin et net, à peine auréolé
+    "    float e = r-0.86; float g = exp(-e*e*2600.)+0.12*exp(-e*e*260.);",
+    "    col = vCol.rgb*g*vCol.a*(1.-smoothstep(0.95,1.,r));",
+    "  }",
+    "  gl_FragColor = vec4(col, 1.);",
+    "}"].join("\n");
+  // rubans face caméra : le fil du grand cycle, l'arête du mix, le cap vers le suivant
+  var VS_RIBBON = [
+    "attribute vec3 aA; attribute vec3 aB; attribute vec3 aES; attribute float aS; attribute vec4 aCol;",
+    "uniform mat4 uVP; uniform vec2 uRes; uniform float uW;",
+    "varying float vSide, vS, vDash, vFog; varying vec4 vCol;",
+    "void main(){",
+    "  vec4 pa = uVP*vec4(aA,1.), pb = uVP*vec4(aB,1.); float W0 = 0.06;",
+    "  vSide = aES.y; vS = aS; vDash = aES.z; vCol = aCol;",
+    "  if (pa.w < W0 && pb.w < W0) { gl_Position = vec4(2.,2.,2.,1.); vFog = 0.; return; }",
+    "  if (pa.w < W0) pa = mix(pa, pb, (W0-pa.w)/(pb.w-pa.w));",
+    "  if (pb.w < W0) pb = mix(pb, pa, (W0-pb.w)/(pa.w-pb.w));",
+    "  vec2 asp = vec2(uRes.x/uRes.y, 1.);",
+    "  vec2 sa = pa.xy/pa.w*asp, sb = pb.xy/pb.w*asp, d = sb-sa; float L = length(d);",
+    "  d = L > 1e-5 ? d/L : vec2(1.,0.);",
+    "  vec4 p = mix(pa, pb, aES.x);",
+    "  float w = uW*clamp(3.2/p.w, 0.55, 2.6)*(aCol.a < 0. ? 1. : 1.6);",
+    "  p.xy += vec2(-d.y, d.x)/asp*aES.y*w*2./uRes.y*p.w;",
+    "  vFog = exp(-p.w/38.);",
+    "  gl_Position = p;",
+    "}"].join("\n");
+  var FS_RIBBON = HEAD + [
+    "uniform float uTime, uCurS, uN, uDir, uEnergy, uBase, uFlow; uniform vec3 uThread;",
+    "varying float vSide, vS, vDash, vFog; varying vec4 vCol;",
+    "void main(){",
+    "  float prof = exp(-vSide*vSide*3.), core = exp(-vSide*vSide*28.);",
+    "  if (vCol.a < 0.) {",
+    "    float dd = abs(vS-uCurS); dd = min(dd, uN-dd);",
+    "    float near = exp(-dd/4.);",
+    "    float flow = pow(fract(vS*0.083*uDir - uTime*0.12), 10.);",
+    "    float b = uBase + flow*uFlow + near*(0.45+1.1*uEnergy);",
+    "    gl_FragColor = vec4(uThread*(prof*0.45+core*0.8)*b*vFog, 1.);",
+    "  } else {",
+    "    float a = vCol.a;",
+    "    if (vDash > 0.5) a *= smoothstep(0.35, 0.5, fract(vS-uTime*0.8))*(1.-smoothstep(0.85,1.,fract(vS-uTime*0.8)));",
+    "    gl_FragColor = vec4(vCol.rgb*(prof*0.55+core)*a*max(vFog, 0.35), 1.);",
+    "  }",
+    "}"].join("\n");
+
+  function shader(type, src) {
+    var s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) + "\n" + src);
+    return s;
+  }
+  function program(vs, fs) {
+    var p = gl.createProgram();
+    gl.attachShader(p, shader(gl.VERTEX_SHADER, vs)); gl.attachShader(p, shader(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    var o = { p: p, a: {}, u: {} }, i, n;
+    n = gl.getProgramParameter(p, gl.ACTIVE_ATTRIBUTES);
+    for (i = 0; i < n; i++) { var aa = gl.getActiveAttrib(p, i); o.a[aa.name] = gl.getAttribLocation(p, aa.name); }
+    n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+    for (i = 0; i < n; i++) { var uu = gl.getActiveUniform(p, i); o.u[uu.name] = gl.getUniformLocation(p, uu.name); }
+    return o;
+  }
+  var P;
+  try {
+    P = {
+      warp: program(VS_QUAD, FS_WARP), present: program(VS_QUAD, FS_PRESENT), star: program(VS_STAR, FS_STAR),
+      sky: program(VS_SKY, FS_SKY), sprite: program(VS_SPRITE, FS_SPRITE), ribbon: program(VS_RIBBON, FS_RIBBON)
+    };
+  } catch (e) {
+    if (window.console) console.error(e);
+    message("Cette vue n'a pas pu préparer son rendu WebGL.", "Ouvrir la carte"); return;
+  }
+  var MAXPT = gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)[1] || 64;
+
+  // attributs entrelacés : layout = [[nom, taille], ...]
+  function bindLayout(prog, buf, layout) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    var stride = 0, off = 0, i; for (i = 0; i < layout.length; i++) stride += layout[i][1];
+    for (i = 0; i < layout.length; i++) {
+      var loc = prog.a[layout[i][0]];
+      if (loc !== undefined && loc >= 0) { gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, layout[i][1], gl.FLOAT, false, stride * 4, off * 4); }
+      off += layout[i][1];
+    }
+  }
+  function unbindLayout(prog) { for (var k in prog.a) gl.disableVertexAttribArray(prog.a[k]); }
+  function staticBuf(data, target) {
+    var b = gl.createBuffer(); gl.bindBuffer(target || gl.ARRAY_BUFFER, b); gl.bufferData(target || gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); return b;
+  }
+  var L_SPRITE = [["aC", 3], ["aCorner", 2], ["aSize", 1], ["aCol", 4], ["aMS", 2]];
+  var L_RIBBON = [["aA", 3], ["aB", 3], ["aES", 3], ["aS", 1], ["aCol", 4]];
+  var quadBuf = staticBuf(new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]));
+
+  // texture de bruit pavable (nébuleuses)
+  var noiseTex = (function () {
+    var S = 128, d = new Uint8Array(S * S * 4);
+    for (var y = 0; y < S; y++) for (var x = 0; x < S; x++) {
+      var s = 0, a = 0.5, f = 8;
+      for (var o = 0; o < 4; o++) { s += a * vnoise(x / S * f + o * 31, y / S * f + o * 17, f); f *= 2; a *= 0.5; }
+      var v = Math.round(Math.max(0, Math.min(1, (s / 0.9375 - 0.15) / 0.75)) * 255), i = (y * S + x) * 4;
+      d[i] = d[i + 1] = d[i + 2] = v; d[i + 3] = 255;
+    }
+    var t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, S, S, 0, gl.RGBA, gl.UNSIGNED_BYTE, d);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+    return t;
+  })();
+
+  // ciel lointain
+  var SKY_N = 1400, skyBuf = (function () {
+    var d = new Float32Array(SKY_N * 4);
+    for (var i = 0; i < SKY_N; i++) {
+      var u = Math.random() * 2 - 1, th = Math.random() * 6.2832, r = Math.sqrt(1 - u * u);
+      d[i * 4] = r * Math.cos(th) * 50; d[i * 4 + 1] = u * 50; d[i * 4 + 2] = r * Math.sin(th) * 50; d[i * 4 + 3] = Math.random();
+    }
+    return staticBuf(d);
+  })();
+
+  // ---- cibles de rendu : rémanence (ping-pong, pleine définition), nébuleuses (quart de définition) --
+  function target(w, h) {
+    var t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    var f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+    gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+    return { t: t, f: f, w: w, h: h };
+  }
+  function free(tg) { if (tg) { gl.deleteFramebuffer(tg.f); gl.deleteTexture(tg.t); } }
+  var W = 0, H = 0, fbA = null, fbB = null, neb = null, scene = null;
+  function resize() {
+    var dpr = Math.min(window.devicePixelRatio || 1, +param("dpr", 1) || 1);   // la rémanence est douce : 1 pixel CSS suffit
+    var w = Math.max(64, Math.round(window.innerWidth * dpr * QUALITY)), h = Math.max(64, Math.round(window.innerHeight * dpr * QUALITY));
+    if (w === W && h === H) return;
+    W = canvas.width = w; H = canvas.height = h;
+    free(fbA); free(fbB); free(neb); free(scene);
+    fbA = target(W, H); fbB = target(W, H); scene = target(W, H); neb = target(Math.max(16, W >> 2), Math.max(16, H >> 2));
+  }
+
+  // ---- la table : positions 3D, couleurs, nébuleuses, fil du cycle ----------------------------------
+  var tables = [], table = null, tableId = null, N = 0, POS = null, KS = null, starBuf = null, nebBuf = null, nebIdx = null, nebCount = 0;
+  var cycle = null, cycleBuf = null, cycleIdx = null, cycleSegs = 0, cyclePos = null, cycleN = 0, center = [0, 0, 0], radius = 10;
+  var live = null, liveAt = 0, loading = false;
+  function styleOf(i) { var k = table.view.style[i]; return k < 7 ? k : 7; }
+  function pos(i) { return [POS[i * 3], POS[i * 3 + 1], POS[i * 3 + 2]]; }
+
+  // positions : la clé xyz des tables 3D ; sinon une profondeur provisoire tirée de xy (bruit doux + style)
+  function placeStars(t) {
+    var n = t.xy.length, out = new Float32Array(n * 3), i, k, has3d = t.xyz && t.xyz.length === n && t.xyz[0] && t.xyz[0].length >= 3;
+    var src = [];
+    for (i = 0; i < n; i++) src.push(has3d ? [+t.xyz[i][0], +t.xyz[i][1], +t.xyz[i][2]] : [+t.xy[i][0], 0, +t.xy[i][1]]);
+    var c = [0, 0, 0]; for (i = 0; i < n; i++) c = add(c, src[i]); c = scl(c, 1 / n);
+    var rs = src.map(function (p) { return len(sub(p, c)); }).sort(function (a, b) { return a - b; });
+    var s = 10 / (rs[Math.floor(n * 0.9)] || 1);
+    for (i = 0; i < n; i++) {
+      var p = scl(sub(src[i], c), s);
+      if (!has3d) {   // disque ondulé : relief de bruit, une légère strate par style, un peu de volume
+        k = t.view.style[i] < 7 ? t.view.style[i] : 7;
+        p[1] = (fbm(p[0] * 0.11 + 3.1, p[2] * 0.11 - 1.7) - 0.5) * 7 + (k - 3.5) * 0.28 + (hash(i, 11) - 0.5) * 0.9;
+      }
+      out[i * 3] = p[0]; out[i * 3 + 1] = p[1]; out[i * 3 + 2] = p[2];
+    }
+    return { pos: out, has3d: has3d };
+  }
+  function buildStars() {
+    var d = new Float32Array(N * 7);
+    for (var i = 0; i < N; i++) {
+      var c = STAR[KS[i]];
+      d[i * 7] = POS[i * 3]; d[i * 7 + 1] = POS[i * 3 + 1]; d[i * 7 + 2] = POS[i * 3 + 2];
+      d[i * 7 + 3] = c[0]; d[i * 7 + 4] = c[1]; d[i * 7 + 5] = c[2]; d[i * 7 + 6] = hash(i, 3);
+    }
+    if (starBuf) gl.deleteBuffer(starBuf);
+    starBuf = staticBuf(d);
+  }
+  // nébuleuses : par style, des nappes centrées sur une partie de ses astres, de la taille de leur voisinage
+  function buildNebulae() {
+    var quads = [], k, i, j;
+    for (k = 0; k < 8; k++) {
+      var mem = []; for (i = 0; i < N; i++) if (KS[i] === k) mem.push(i);
+      if (!mem.length) continue;
+      var want = Math.min(56, Math.max(2, Math.ceil(mem.length / 2.5)));
+      var order = mem.slice().sort(function (a, b) { return hash(a, 5 + k) - hash(b, 5 + k); }).slice(0, want);
+      for (var q = 0; q < order.length; q++) {
+        var a = order[q], pa = pos(a), ds = [];
+        for (j = 0; j < mem.length; j++) if (mem[j] !== a) ds.push(len(sub(pos(mem[j]), pa)));
+        ds.sort(function (x, y) { return x - y; });
+        var nb = ds.length ? ds[Math.min(ds.length - 1, 5)] : 2;
+        var size = Math.max(1.3, Math.min(4.2, nb * 2.4)), al = (k === 7 ? 0.03 : 0.11) * (0.7 + 0.6 * hash(a, 9));
+        var cc = COL[k];
+        quads.push([pa, size, [cc[0], cc[1], cc[2], al], hash(a, 13) * 10]);
+      }
+    }
+    var g = spriteGeometry(quads, 0);
+    if (nebBuf) gl.deleteBuffer(nebBuf);
+    if (nebIdx) gl.deleteBuffer(nebIdx);
+    nebBuf = staticBuf(g.v); nebIdx = staticBuf(g.i, gl.ELEMENT_ARRAY_BUFFER); nebCount = g.count;
+  }
+  function spriteGeometry(quads, mode) {
+    var v = new Float32Array(quads.length * 4 * 12), ix = new Uint16Array(quads.length * 6), C = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+    for (var q = 0; q < quads.length; q++) {
+      var Q = quads[q], m = Q[4] !== undefined ? Q[4] : mode;
+      for (var c = 0; c < 4; c++) {
+        var o = (q * 4 + c) * 12;
+        v[o] = Q[0][0]; v[o + 1] = Q[0][1]; v[o + 2] = Q[0][2]; v[o + 3] = C[c][0]; v[o + 4] = C[c][1]; v[o + 5] = Q[1];
+        v[o + 6] = Q[2][0]; v[o + 7] = Q[2][1]; v[o + 8] = Q[2][2]; v[o + 9] = Q[2][3]; v[o + 10] = m; v[o + 11] = Q[3] || 0;
+      }
+      ix[q * 6] = q * 4; ix[q * 6 + 1] = q * 4 + 1; ix[q * 6 + 2] = q * 4 + 2; ix[q * 6 + 3] = q * 4; ix[q * 6 + 4] = q * 4 + 2; ix[q * 6 + 5] = q * 4 + 3;
+    }
+    return { v: v, i: ix, count: quads.length * 6 };
+  }
+  // segments de ruban : [a, b, sA, sB, couleur (a < 0 : fil du cycle), pointillé]
+  function ribbonGeometry(segs) {
+    var v = new Float32Array(segs.length * 4 * 14), ix = new Uint16Array(segs.length * 6);
+    var E = [[0, -1], [0, 1], [1, 1], [1, -1]];
+    for (var q = 0; q < segs.length; q++) {
+      var S = segs[q];
+      for (var c = 0; c < 4; c++) {
+        var o = (q * 4 + c) * 14;
+        v[o] = S[0][0]; v[o + 1] = S[0][1]; v[o + 2] = S[0][2]; v[o + 3] = S[1][0]; v[o + 4] = S[1][1]; v[o + 5] = S[1][2];
+        v[o + 6] = E[c][0]; v[o + 7] = E[c][1]; v[o + 8] = S[5] ? 1 : 0; v[o + 9] = E[c][0] ? S[3] : S[2];
+        v[o + 10] = S[4][0]; v[o + 11] = S[4][1]; v[o + 12] = S[4][2]; v[o + 13] = S[4][3];
+      }
+      ix[q * 6] = q * 4; ix[q * 6 + 1] = q * 4 + 1; ix[q * 6 + 2] = q * 4 + 2; ix[q * 6 + 3] = q * 4; ix[q * 6 + 4] = q * 4 + 2; ix[q * 6 + 5] = q * 4 + 3;
+    }
+    return { v: v, i: ix, count: segs.length * 6 };
+  }
+  // le cycle que le suiveur parcourt ce soir (indice dans table.roads), s'il y en a un
+  function tonightCycle() {
+    if (live && live.table === tableId && live.cycle != null) return live.cycle;
+    for (var q = 0; q < tables.length; q++) if (tables[q].id === tableId && tables[q].cycle != null) return tables[q].cycle;
+    var r = table.roads || [];
+    return r.length && r[0].length > 2 && r[0][0] === r[0][r[0].length - 1] ? 0 : null;
+  }
+  function buildCycle() {
+    var roads = table.roads || [], ti = tonightCycle(), segs = [], NONE = [0, 0, 0, -1], i;
+    cyclePos = new Int32Array(N); for (i = 0; i < N; i++) cyclePos[i] = -1;
+    cycle = null; cycleN = 0;
+    if (ti !== null && roads[ti] && roads[ti].length > 1) {
+      var road = roads[ti]; cycle = road[0] === road[road.length - 1] ? road.slice(0, -1) : road.slice();
+      cycleN = cycle.length;
+      for (i = 0; i < road.length - 1; i++) segs.push([pos(road[i]), pos(road[i + 1]), i, i + 1, NONE]);
+      for (i = 0; i < cycle.length; i++) if (cyclePos[cycle[i]] < 0) cyclePos[cycle[i]] = i;
+    } else {   // ancienne table : des routes ouvertes, toutes en fil discret
+      roads.forEach(function (r) { for (var m = 0; m + 1 < r.length; m++) segs.push([pos(r[m]), pos(r[m + 1]), -999, -999, NONE]); });
+    }
+    var g = ribbonGeometry(segs);
+    if (cycleBuf) gl.deleteBuffer(cycleBuf);
+    if (cycleIdx) gl.deleteBuffer(cycleIdx);
+    cycleBuf = staticBuf(g.v); cycleIdx = staticBuf(g.i, gl.ELEMENT_ARRAY_BUFFER); cycleSegs = g.count;
+    cycle_ti = ti;
+  }
+  var cycle_ti = null;
+
+  function loadTable(id) {
+    loading = true;
+    return api("table?id=" + encodeURIComponent(id)).then(function (t) {
+      if (!t.view) throw new Error("table sans données d'affichage");
+      table = t; tableId = id; N = t.xy.length;
+      var placed = placeStars(t); POS = placed.pos;
+      KS = new Int8Array(N); for (var i = 0; i < N; i++) KS[i] = styleOf(i);
+      center = [0, 0, 0];
+      buildStars(); buildNebulae(); buildCycle();
+      waveKey = ""; sim = null; rings = [];
+      if (window.console) console.info("galaxie : " + N + " astres, " + (placed.has3d ? "positions 3D (xyz)" : "profondeur provisoire (xy)"));
+      galaxyStats.table = id; galaxyStats.has3d = placed.has3d;
+      message(""); loading = false;
+    }).catch(function (e) { loading = false; message("Galaxie illisible : " + e.message, "Ouvrir la carte"); });
+  }
+
+  // ---- lecture : réelle (api/state) ou simulée (?demo) ------------------------------------------
+  var sim = null, wave = null, waveKey = "", energy = 0, slowE = 0, surge = 0, rings = [], lastBeat = -1;
+  function simState(now) {
+    if (!cycle || !cycleN) return null;
+    if (!sim) {
+      var k0 = live && live.table === tableId && live.current != null && cyclePos[live.current] >= 0 ? cyclePos[live.current] : 0;
+      sim = { k0: k0, t0: now };
+    }
+    var t = (now - sim.t0) / 1000, step = Math.floor(t / SIM_DUR), k = sim.k0 + step;
+    function at(j) { return cycle[((j % cycleN) + cycleN) % cycleN]; }
+    var trail = []; for (var j = Math.max(sim.k0 - 30, k - 30); j <= k; j++) trail.push(at(j));
+    return { table: tableId, current: at(k), next: at(k + 1), next2: at(k + 2), trail: trail, state: "playing",
+             elapsed: t - step * SIM_DUR, duration: SIM_DUR, sim: true };
+  }
+  var sim0 = Date.now();
+  function playback(now) {
+    if (DEMO) return simState(now);
+    if (live && live.table === tableId && live.current !== null && live.current !== undefined) return live;
+    return null;
+  }
+  function elapsedOf(pb, now) {
+    if (pb.sim) return pb.elapsed;
+    var e = pb.elapsed || 0;
+    if (pb.state === "playing") e += (now - liveAt) / 1000;
+    return e;
+  }
+  function loadWave(pb) {
+    if (!pb) return;
+    var key = tableId + ":" + pb.current;
+    if (key === waveKey) return;
+    waveKey = key; wave = null;
+    api("wave?table=" + encodeURIComponent(tableId) + "&index=" + pb.current)
+      .then(function (w) { if (waveKey === key && w && w.length) wave = w; }).catch(function () {});
+  }
+  function audioEnergy(pb, t) {
+    var d = pb.duration || 0;
+    if (wave && d > 0) {
+      var x = t / d * wave.length, i = Math.floor(x), f = x - i;
+      if (i >= 0 && i < wave.length - 1) return wave[i] + (wave[i + 1] - wave[i]) * f;
+    }
+    return 0.5 + 0.18 * Math.sin(t * 0.21) + 0.1 * Math.sin(t * 0.83);   // pas d'enveloppe : une houle douce
+  }
+  function prevOf(pb) {
+    if (!pb.trail || pb.trail.length < 2) return null;
+    var p = pb.trail[pb.trail.length - 2];
+    return p === pb.current ? null : p;
+  }
+  function bpmOf(pb) { return (table.view.bpm && table.view.bpm[pb.current]) || 120; }
+  // durée du mix : le long fondu de Smart Fades (patch sco-mix) court sur 32 mesures, 96 s au plus ;
+  // Music Assistant passe au morceau suivant au début du mix : il occupe le début du morceau en cours
+  function mixLen(pb) { return Math.min(96, 32 * 4 * 60 / bpmOf(pb)); }
+  // sens de marche sur le cycle, lu dans les deux derniers morceaux joués
+  function cycleDir(pb) {
+    var p = prevOf(pb); if (p === null || !cycleN) return 1;
+    var a = cyclePos[p], b = cyclePos[pb.current]; if (a < 0 || b < 0) return 1;
+    return ((b - a + cycleN) % cycleN) === cycleN - 1 ? -1 : 1;
+  }
+
+  // ---- titre, toujours affiché en bas à gauche (?title=fade : s'efface après quelques secondes) ------
+  // pendant le mix : les deux tempos calés, et le morceau d'où l'on vient
+  var titleKey = "", titleUntil = 0, TITLE_FADE = param("title", "1") === "fade";
+  function fmtBpm(v) { return (Math.round(v * 10) / 10).toFixed(1).replace(".", ","); }
+  function showTitle(pb, now, force, prev) {
+    if (!SHOW_TITLE) return;
+    var key = pb ? tableId + ":" + pb.current + ":" + (prev === null ? "" : prev) : "";
+    if (key !== titleKey || force) {
+      titleKey = key;
+      if (pb) {
+        var v = table.view, cur = pb.current;
+        if (prev !== null) {
+          $("tk").textContent = "en mix · " + fmtBpm(v.bpm[prev] || 120) + " → " + fmtBpm(v.bpm[cur] || 120) + " bpm, calés" + (pb.sim ? " · démo" : "");
+          $("ta").textContent = (v.artist[cur] || "") + "  ·  depuis " + (v.title[prev] || "");
+        } else {
+          $("tk").textContent = (v.styles[KS[cur]] || "") + (pb.sim ? " · démo" : "");
+          $("ta").textContent = v.artist[cur] || "";
+        }
+        $("tt").textContent = v.title[cur] || "";
+        titleUntil = TITLE_FADE ? now + 11000 : Infinity;
+      } else titleUntil = 0;
+    }
+    var on = now < titleUntil;
+    if (($("title").className === "on") !== on) $("title").className = on ? "on" : "";
+  }
+
+  // ---- décompte avant le mix : 10, 9 … 1, puis « décollage » quand le vaisseau part -----------------
+  // Le suiveur voit Music Assistant passer au morceau suivant au début du fondu : celui-ci part donc à
+  // (durée du morceau en cours) − (durée du mix suivant), même estimation que le vol (32 mesures, 96 s au
+  // plus). En démo, le mix part au changement de morceau. Si le fondu part plus tôt que prévu, le décompte
+  // est coupé net par le décollage.
+  var countKey = "", ignite = 0;
+  function countdown(pb, t, mixInfo) {
+    var el = $("count"), key = "", label = "", txt = "", lift = false;
+    ignite = 0;
+    if (pb && pb.state === "playing") {
+      if (mixInfo && t < 3) { key = "lift:" + pb.current; txt = "décollage"; lift = true; }
+      else if (pb.duration > 0 && pb.next != null && pb.next !== pb.current) {
+        var nb = (table.view.bpm && table.view.bpm[pb.next]) || bpmOf(pb);
+        var start = pb.sim ? pb.duration : pb.duration - Math.min(96, 32 * 4 * 60 / nb), left = start - t;
+        if (left > 0 && left <= 10) {
+          var n = Math.ceil(left); key = "n" + n + ":" + pb.current; txt = String(n);
+          label = n > 3 ? "mix vers " + (table.view.title[pb.next] || "le suivant") : "allumage";
+          ignite = Math.max(0, 1 - left / 3.5);
+        }
+      }
+    }
+    if (key === countKey) return;
+    countKey = key;
+    if (!key) { el.className = ""; return; }
+    $("ck").textContent = label; var b = $("cn"); b.textContent = txt;
+    b.style.animation = "none"; void b.offsetWidth; b.style.animation = "";   // relance l'animation à chaque seconde
+    el.className = lift ? "on lift" : "on";
+  }
+
+  // ---- caméra : orbite lente autour du morceau en cours, vaisseau pendant le mix --------------------
+  var eye = [0, 9, 26], look = [0, 0, 0], fov = 55, orb = null;
+  // dézoom choisi à la main (pincer, molette) : multiplie la distance de la caméra, gardé d'une visite à l'autre ;
+  // double toucher : retour au cadrage automatique
+  var userZoom = 1, zoomShown = 1;
+  try { userZoom = Math.max(0.5, Math.min(6, parseFloat(localStorage.getItem("scomix-galaxy-zoom")) || 1)); } catch (e) {}
+  function setZoom(z) {
+    userZoom = Math.max(0.5, Math.min(6, z));
+    try { localStorage.setItem("scomix-galaxy-zoom", String(userZoom)); } catch (e) {}
+  }
+  function cameraStep(pb, now, dt, tsec, mixInfo, prog) {
+    var tgt, D;
+    // près du morceau pendant le mix et à la fin, plan large au milieu : la galaxie entière se montre
+    if (pb) { tgt = pos(pb.current); var wide = Math.sin(Math.PI * Math.max(0, Math.min(1, prog))); D = 4.6 + 7.5 * wide * wide; }
+    else { tgt = center; D = 23; }
+    // orbite : son propre état (angle, élévation, distance), recalé sur la caméra réelle pendant le vaisseau
+    // et quand le morceau change, pour repartir d'où elle est ; l'élévation et la distance respirent
+    var key = pb ? pb.current : -1;
+    if (!orb || orb.key !== key || (mixInfo && mixInfo.w > 0.02)) {
+      var v = sub(eye, tgt), dd = len(v) || 1;
+      orb = { key: key, az: Math.atan2(v[2], v[0]), el: Math.asin(Math.max(-0.99, Math.min(0.99, v[1] / dd))), dist: dd };
+    }
+    zoomShown += (userZoom - zoomShown) * Math.min(1, dt * 4);
+    var elT = 0.32 + 0.22 * Math.sin(tsec * 0.029), Dt = D * zoomShown * (1 + 0.15 * Math.sin(tsec * 0.043) - 0.08 * slowE);
+    orb.az += 0.07 * dt; orb.el += (elT - orb.el) * Math.min(1, dt * 0.25); orb.dist += (Dt - orb.dist) * Math.min(1, dt * 0.3);
+    var orbitEye = add(tgt, [orb.dist * Math.cos(orb.el) * Math.cos(orb.az), orb.dist * Math.sin(orb.el), orb.dist * Math.cos(orb.el) * Math.sin(orb.az)]);
+    var wantEye = orbitEye, wantLook = tgt, tau = 0.7;
+    if (mixInfo) {   // le mix en vue subjective : on est dans le vaisseau, cap sur la planète d'arrivée
+      var dir = norm(sub(mixInfo.b, mixInfo.a)), up = [0, 1, 0];
+      var upP = norm(sub(up, scl(dir, dot(up, dir)))), side = norm(cross(dir, upP));
+      var sway = scl(side, 0.012 * Math.sin(tsec * 0.37)), bob = scl(upP, 0.03 + 0.006 * Math.sin(tsec * 0.53));
+      // on s'arrête devant la planète d'arrivée, pas dedans
+      var L = len(sub(mixInfo.b, mixInfo.a)), stop = Math.max(0, 1 - 0.7 / Math.max(L, 1e-3));
+      var shipEye = add(add(lerp3(mixInfo.a, mixInfo.b, ease(mixInfo.q) * stop), bob), sway), shipLook = add(mixInfo.b, scl(upP, 0.02));
+      var w = mixInfo.w;
+      wantEye = lerp3(orbitEye, shipEye, w); wantLook = lerp3(tgt, shipLook, w); tau = 0.9 - 0.6 * w;
+    }
+    var ke = 1 - Math.exp(-dt / tau), kl = 1 - Math.exp(-dt / (tau * 0.7));
+    eye = lerp3(eye, wantEye, ke); look = lerp3(look, wantLook, kl);
+    var fw = mixInfo ? mixInfo.w : 0;
+    fov = (55 - 5 * slowE) * (1 - fw) + (72 + 5 * slowE) * fw;
+  }
+
+  // ---- portes du tempo, pendant le mix ------------------------------------------------------------
+  // Un tunnel d'anneaux devant le vaisseau, un par battement : on en traverse un à chaque temps. Smart Fades
+  // cale les deux morceaux sur la même grille pendant le fondu : chaque porte porte deux anneaux qui arrivent
+  // ensemble, celui du morceau de derrière (dedans, sa couleur) et celui du suivant (dehors, la sienne). Le
+  // premier s'efface au fil du mix, le second s'affirme ; au milieu, l'échange des basses (le patch le place
+  // sur une ligne de phrase vers la moitié du fondu) jette un éclair blanc. Les mesures (tous les 4 temps)
+  // ont des portes plus grandes, les phrases (16 mesures) des portes blanches.
+  var GATE_S = 0.42, GATE_A = 0.75;
+  function tempoGates(halo, mi, pb, t, prev, cur) {
+    var w = mi.w; if (w < 0.02) return;
+    var fwd = norm(sub(look, eye)), beatB = t * bpmOf(pb) / 60, b0 = Math.floor(beatB);
+    var gA = 1 - smooth(0.35, 0.95, mi.q), gB = 0.35 + 0.65 * smooth(0.05, 0.6, mi.q);
+    var cA = STAR[KS[prev]], cB = STAR[KS[cur]];
+    for (var k = 0; k <= 9; k++) {
+      var bi = b0 + k, d = (bi - beatB) * GATE_S;
+      if (d < 0.07) continue;
+      var near = smooth(0.07, 0.45, d), far = 1 - smooth(1.2, 3.4, d), a = GATE_A * w * near * far * far;
+      if (a < 0.01) continue;
+      var bar = bi % 4 === 0, phrase = bi % 64 === 0, c = add(eye, scl(fwd, d)), z = bar ? 1.3 : 1;
+      if (phrase) halo.push([c, 0.2 * z, [1, 1, 1, 0.9 * a], 0, 3]);
+      halo.push([c, 0.15 * z, [cB[0], cB[1], cB[2], (bar ? 0.95 : 0.6) * gB * a], 0, 3]);
+      halo.push([c, 0.105 * z, [cA[0], cA[1], cA[2], (bar ? 0.95 : 0.6) * gA * a], 0, 3]);
+    }
+    // l'échange des basses, vers la moitié du fondu : un éclair blanc devant le vaisseau
+    var sw = Math.exp(-Math.pow((mi.q - 0.5) * mixLen(pb) * bpmOf(pb) / 60 / 2.5, 2));
+    if (sw > 0.02) halo.push([add(eye, scl(fwd, 1.2)), 0.9, [1, 1, 1, 0.5 * sw * w], 0, 1]);
+  }
+
+  // ---- image ------------------------------------------------------------------------------------
+  var dynBuf = gl.createBuffer(), dynIdx = gl.createBuffer(), fxBuf = gl.createBuffer(), fxIdx = gl.createBuffer();
+  var last = 0, t0 = 0, galaxyStats = { fps: 0, frames: 0, ms: 0, table: null, has3d: false, w: 0, h: 0 };
+  window.galaxyStats = galaxyStats;
+  var fpsFrames = 0, fpsAt = 0, workMs = 0;
+
+  function drawQuad(prog) { bindLayout(prog, quadBuf, [["aXY", 2]]); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); unbindLayout(prog); }
+  function drawIndexed(prog, buf, idx, layout, count) {
+    bindLayout(prog, buf, layout); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idx);
+    gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, 0); unbindLayout(prog);
+  }
+  function dynamic(buf, idx, g) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, g.v, gl.DYNAMIC_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idx); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, g.i, gl.DYNAMIC_DRAW);
+  }
+
+  function frame(now) {
+    requestAnimationFrame(frame);
+    if (document.hidden || !table || !starBuf) return;
+    if (now - last < 1000 / FPS - 3) return;
+    render(now);
+  }
+  // ?debug : galaxyBench(n) rend n images d'affilée (gl.finish) et renvoie le coût moyen d'une image
+  if (DEBUG) window.galaxyBench = function (n, step) {
+    var t = performance.now(), base = last || t;
+    for (var i = 1; i <= n; i++) { render(base + i * (step || 1000 / FPS)); gl.finish(); }
+    var px = new Uint8Array(4); gl.readPixels(W >> 1, H >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    return { msPerFrame: (performance.now() - t) / n, w: W, h: H, centerPixel: [px[0], px[1], px[2]] };
+  };
+  function render(now) {
+    var gap = now - last;
+    var dt = Math.min(0.1, gap / 1000); last = now;
+    if (!t0) t0 = now;
+    var w0 = performance.now(), tsec = (now - t0) / 1000, simNow = DEMO ? sim0 + (now - t0) : Date.now();
+    resize();
+
+    // lecture, énergie, battement, mix
+    var pb = playback(simNow), t = 0, kick = 0, bar = 0, beat = 0, ph = 0, mixInfo = null, prev = null, q = 1, cur = null;
+    if (pb) {
+      cur = pb.current; loadWave(pb); t = elapsedOf(pb, Date.now());
+      var playing = pb.state === "playing";
+      var e = playing ? audioEnergy(pb, t) : 0.15;
+      energy += (e - energy) * Math.min(1, dt * (e > energy ? 14 : 5));
+      slowE += (energy - slowE) * Math.min(1, dt * 0.6);
+      surge = Math.max(0, energy - slowE);
+      beat = t * bpmOf(pb) / 60; ph = beat - Math.floor(beat);
+      kick = playing ? Math.exp(-ph * 5) : 0;
+      bar = playing && Math.floor(beat) % 4 === 0 ? kick : 0;
+      if (playing && Math.floor(beat) !== lastBeat) {
+        lastBeat = Math.floor(beat);
+        rings.push({ t0: now, e: energy, big: Math.floor(beat) % 4 === 0 });
+      }
+      prev = prevOf(pb); q = Math.max(0, Math.min(1, t / mixLen(pb)));
+      if (prev !== null && q < 1 && playing) {
+        var a = pos(prev), b = pos(cur), qe = ease(q);
+        mixInfo = { a: a, b: b, ship: lerp3(a, b, qe), q: q, w: smooth(0, 0.06, q) * (1 - smooth(0.82, 1, q)) };
+      }
+    } else { energy += (0.25 - energy) * Math.min(1, dt); slowE += (energy - slowE) * dt * 0.5; }
+    rings = rings.filter(function (r) { return now - r.t0 < 1700; });
+    showTitle(pb, now, false, mixInfo ? prev : null);
+    cameraStep(pb, now, dt, tsec, mixInfo, pb && pb.duration ? t / pb.duration : 0);
+    countdown(pb, t, mixInfo);
+
+    var asp = W / H, proj = perspective(fov * Math.PI / 180, asp, 0.05, 200), cam = lookAt(ignite > 0 ? add(eye, scl([Math.sin(tsec * 47), Math.sin(tsec * 59 + 1), Math.sin(tsec * 53 + 2)], 0.012 * ignite * ignite * zoomShown)) : eye, look, [0, 1, 0]);   // les moteurs grondent
+    var VP = mul(proj, cam.m), rot = new Float32Array(cam.m); rot[12] = rot[13] = rot[14] = 0;
+    var VPsky = mul(proj, rot), pxScale = H / (2 * Math.tan(fov * Math.PI / 360));
+    var styleC = pb ? PALE[KS[cur]] : [0.8, 0.88, 1];
+
+    // 1. la scène nette, additive
+    gl.bindFramebuffer(gl.FRAMEBUFFER, scene.f); gl.viewport(0, 0, W, H);
+    gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+    var bright = 0.62 + 0.55 * energy;
+    gl.useProgram(P.sky.p);
+    gl.uniformMatrix4fv(P.sky.u.uVP, false, VPsky); gl.uniform1f(P.sky.u.uTime, tsec); gl.uniform1f(P.sky.u.uBright, 0.55);
+    bindLayout(P.sky, skyBuf, [["aPos", 3], ["aSeed", 1]]); gl.drawArrays(gl.POINTS, 0, SKY_N); unbindLayout(P.sky);
+
+    var curS = pb && cyclePos[cur] >= 0 ? cyclePos[cur] : -1e4;
+    if (mixInfo && pb && cyclePos[prev] >= 0 && cyclePos[cur] >= 0) curS = cyclePos[prev] + (curS - cyclePos[prev] === cycleN - 1 ? -1 : 1) * mixInfo.q;
+    gl.useProgram(P.ribbon.p);
+    gl.uniformMatrix4fv(P.ribbon.u.uVP, false, VP); gl.uniform2f(P.ribbon.u.uRes, W, H);
+    gl.uniform1f(P.ribbon.u.uW, 1.5 * H / 800); gl.uniform1f(P.ribbon.u.uTime, tsec);
+    gl.uniform1f(P.ribbon.u.uCurS, curS); gl.uniform1f(P.ribbon.u.uN, cycleN || 1e6);
+    gl.uniform1f(P.ribbon.u.uDir, pb ? cycleDir(pb) : 1); gl.uniform1f(P.ribbon.u.uEnergy, energy);
+    gl.uniform1f(P.ribbon.u.uBase, cycle ? 0.1 + 0.08 * energy : 0.1); gl.uniform1f(P.ribbon.u.uFlow, 0.55 + 0.4 * energy);
+    gl.uniform3f(P.ribbon.u.uThread, 0.62, 0.76, 1.0);
+    if (cycleSegs) drawIndexed(P.ribbon, cycleBuf, cycleIdx, L_RIBBON, cycleSegs);
+
+    // l'arête du mix, le chemin joué, le cap vers les suivants
+    var segs = [], halo = [];
+    if (pb) {
+      var cc = LIGHT[KS[cur]], tr = pb.trail || [], m = tr.length;
+      for (var k = Math.max(1, m - 14); k < m; k++) {
+        if (mixInfo && k === m - 1) break;
+        if (tr[k - 1] === tr[k]) continue;
+        var age = (k - (m - 14)) / 14;
+        segs.push([pos(tr[k - 1]), pos(tr[k]), 0, 0, [0.85, 0.9, 1, 0.12 + 0.3 * Math.max(0, age)], false]);
+      }
+      if (mixInfo) {
+        var em = 0.75 + 0.7 * energy + 0.4 * kick;
+        segs.push([mixInfo.a, mixInfo.ship, 0, 0, [cc[0] * em, cc[1] * em, cc[2] * em, 1], false]);
+        var rest = len(sub(mixInfo.b, mixInfo.ship));
+        if (rest > 0.05) segs.push([mixInfo.ship, mixInfo.b, 0, rest / 0.22, [0.8, 0.86, 1, 0.35], true]);
+      }
+      if (pb.next != null && pb.next !== cur) {
+        var Ln = len(sub(pos(pb.next), pos(cur)));
+        segs.push([pos(cur), pos(pb.next), 0, Ln / 0.22, [0.85, 0.9, 1, 0.38], true]);
+        if (pb.next2 != null && pb.next2 !== pb.next && pb.next2 !== cur)
+          segs.push([pos(pb.next), pos(pb.next2), 0, len(sub(pos(pb.next2), pos(pb.next))) / 0.22, [0.85, 0.9, 1, 0.16], true]);
+      }
+      // halos : le morceau en cours (énergie réelle, battement), le vaisseau, le précédent qui s'éteint, le suivant
+      var mixIn = mixInfo ? Math.max(0.35, mixInfo.q) * (1 - 0.85 * mixInfo.w) : 1, pc = pos(cur);   // vue de face en vol : les anneaux de la planète d'arrivée laissent la place aux portes
+      halo.push([pc, (0.2 + 0.5 * energy) * (1 + 0.3 * kick + 0.2 * bar) * mixIn, [cc[0], cc[1], cc[2], 0.75 * mixIn + 0.1], 0, 1]);
+      halo.push([pc, 1.1 + 0.8 * slowE, [cc[0], cc[1], cc[2], (0.05 + 0.05 * energy) * (mixInfo ? 1 - 0.8 * mixInfo.w : 1)], 0, 1]);
+      if (mixInfo) {
+        var outside = 1 - mixInfo.w;   // vu de l'intérieur du vaisseau : pas de halo sur la caméra
+        if (outside > 0.02) {
+          halo.push([mixInfo.ship, 0.16 + 0.22 * energy + 0.12 * kick, [1, 1, 1, 0.8 * outside], 0, 1]);
+          halo.push([mixInfo.ship, 0.5 + 0.3 * energy, [cc[0], cc[1], cc[2], 0.16 * outside], 0, 1]);
+        }
+        tempoGates(halo, mixInfo, pb, t, prev, cur);
+        var pcol = LIGHT[KS[prev]];
+        halo.push([mixInfo.a, (0.3 + 0.7 * energy) * (1 - mixInfo.q) + 0.1, [pcol[0], pcol[1], pcol[2], 0.7 * (1 - mixInfo.q)], 0, 1]);
+      }
+      if (pb.next != null && pb.next !== cur) {
+        var pn = pos(pb.next), nc = LIGHT[KS[pb.next]];
+        halo.push([pn, 0.2 * (1 + 0.5 * kick) * (1 + 0.8 * ignite), [nc[0], nc[1], nc[2], 0.55 + 0.4 * ignite], 0, 1]);   // la cible s'allume au décompte
+        if (pb.state === "playing") halo.push([lerp3(pc, pn, ph), 0.1 + 0.12 * kick, [1, 1, 1, 0.25 + 0.6 * kick], 0, 1]);   // une étincelle par battement vers le suivant
+      }
+      rings.forEach(function (r) {
+        var a = (now - r.t0) / 1700, sz = 0.15 + (0.45 + 0.9 * r.e) * (r.big ? 1.35 : 1) * Math.sqrt(a);
+        halo.push([pc, sz, [cc[0], cc[1], cc[2], (1 - a) * (1 - a) * (0.25 + 0.6 * r.e) * (r.big ? 1.3 : 0.8) * mixIn], 0, 2]);
+      });
+    }
+    if (segs.length) {
+      var gr = ribbonGeometry(segs); dynamic(fxBuf, fxIdx, gr);
+      drawIndexed(P.ribbon, fxBuf, fxIdx, L_RIBBON, gr.count);
+    }
+
+    gl.useProgram(P.star.p);
+    gl.uniformMatrix4fv(P.star.u.uVP, false, VP); gl.uniform1f(P.star.u.uScale, pxScale); gl.uniform1f(P.star.u.uTime, tsec);
+    gl.uniform1f(P.star.u.uEnergy, energy); gl.uniform1f(P.star.u.uBright, bright); gl.uniform1f(P.star.u.uMaxPt, Math.min(MAXPT, 48 * H / 800));
+    gl.uniform1f(P.star.u.uR2, 2.2 + 3 * energy);
+    var cp = pb ? (mixInfo ? mixInfo.ship : pos(cur)) : [1e4, 1e4, 1e4];
+    gl.uniform3f(P.star.u.uCur, cp[0], cp[1], cp[2]);
+    bindLayout(P.star, starBuf, [["aPos", 3], ["aCol", 3], ["aSeed", 1]]); gl.drawArrays(gl.POINTS, 0, N); unbindLayout(P.star);
+
+    if (halo.length) {
+      gl.useProgram(P.sprite.p);
+      gl.uniformMatrix4fv(P.sprite.u.uVP, false, VP);
+      gl.uniform3f(P.sprite.u.uRight, cam.right[0], cam.right[1], cam.right[2]); gl.uniform3f(P.sprite.u.uUp, cam.up[0], cam.up[1], cam.up[2]);
+      gl.uniform3f(P.sprite.u.uEye, eye[0], eye[1], eye[2]); gl.uniform1f(P.sprite.u.uTime, tsec);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, noiseTex); gl.uniform1i(P.sprite.u.uNoise, 0);
+      var gh = spriteGeometry(halo, 1); dynamic(dynBuf, dynIdx, gh);
+      drawIndexed(P.sprite, dynBuf, dynIdx, L_SPRITE, gh.count);
+    }
+
+    // 2. nébuleuses, en quart de définition (adoucies par l'agrandissement)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, neb.f); gl.viewport(0, 0, neb.w, neb.h);
+    gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.useProgram(P.sprite.p);
+    gl.uniformMatrix4fv(P.sprite.u.uVP, false, VP);
+    gl.uniform3f(P.sprite.u.uRight, cam.right[0], cam.right[1], cam.right[2]); gl.uniform3f(P.sprite.u.uUp, cam.up[0], cam.up[1], cam.up[2]);
+    gl.uniform3f(P.sprite.u.uEye, eye[0], eye[1], eye[2]); gl.uniform1f(P.sprite.u.uTime, tsec);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, noiseTex); gl.uniform1i(P.sprite.u.uNoise, 0);
+    drawIndexed(P.sprite, nebBuf, nebIdx, L_SPRITE, nebCount);
+
+    gl.disable(gl.BLEND);
+    // 3. rémanence (Milkdrop) : B = A zoomé, tourné, ondulé, qui s'éteint vers la scène
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbB.f); gl.viewport(0, 0, W, H);
+    gl.useProgram(P.warp.p);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, fbA.t); gl.uniform1i(P.warp.u.uPrev, 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, scene.t); gl.uniform1i(P.warp.u.uScene, 1);
+    gl.uniform1f(P.warp.u.uFeed, 1.15);
+    var f30 = dt * 30, mixW = mixInfo ? mixInfo.w : 0;
+    gl.uniform1f(P.warp.u.uZoom, Math.pow(1.0025 + 0.009 * kick * energy + 0.004 * bar + 0.006 * mixW + 0.01 * surge, f30));
+    gl.uniform1f(P.warp.u.uRot, 0.0016 * Math.sin(tsec * 0.11) * f30);
+    gl.uniform1f(P.warp.u.uDecay, Math.pow(0.83 + 0.08 * slowE - 0.07 * mixW, f30));
+    gl.uniform1f(P.warp.u.uTime, tsec);
+    gl.uniform1f(P.warp.u.uWave, 0.0012 + 0.002 * energy);
+    var mx = Math.max(styleC[0], styleC[1], styleC[2]);
+    gl.uniform3f(P.warp.u.uTint, 0.975 + 0.025 * styleC[0] / mx, 0.975 + 0.025 * styleC[1] / mx, 0.975 + 0.025 * styleC[2] / mx);
+    drawQuad(P.warp);
+
+
+    // 4. à l'écran : la scène nette, sa rémanence, les nébuleuses
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H);
+    gl.useProgram(P.present.p);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, fbB.t); gl.uniform1i(P.present.u.uFb, 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, neb.t); gl.uniform1i(P.present.u.uNeb, 1);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, scene.t); gl.uniform1i(P.present.u.uScene, 2);
+    gl.uniform1f(P.present.u.uTrail, 0.85 + 0.35 * energy);
+    gl.uniform1f(P.present.u.uExpo, 1.05 + 0.45 * slowE + 0.25 * kick * energy);
+    gl.uniform1f(P.present.u.uNebGain, 0.75 + 0.6 * slowE + 0.2 * bar);
+    gl.uniform1f(P.present.u.uTime, tsec); gl.uniform2f(P.present.u.uRes, W, H);
+    drawQuad(P.present);
+    gl.activeTexture(gl.TEXTURE0);
+    var sw = fbA; fbA = fbB; fbB = sw;
+
+    // mesure
+    workMs += performance.now() - w0; fpsFrames++;
+    if (!fpsAt) fpsAt = now;
+    if (now - fpsAt >= 1000) {
+      galaxyStats.fps = Math.round(fpsFrames * 10000 / (now - fpsAt)) / 10; galaxyStats.ms = Math.round(workMs / fpsFrames * 10) / 10;
+      galaxyStats.w = W; galaxyStats.h = H; fpsFrames = 0; workMs = 0; fpsAt = now;
+      if (DEBUG) $("dbg").textContent = galaxyStats.fps + " i/s · " + galaxyStats.ms + " ms js · " + W + "×" + H + (galaxyStats.has3d ? " · 3D" : " · 2D+") +
+        (pb ? " · mix " + Math.round(q * 100) + " %" : "");
+    }
+    galaxyStats.frames++;
+    if (DEBUG) { galaxyStats.eye = eye; galaxyStats.dist = pb ? len(sub(eye, pos(cur))) : null; }
+  }
+
+  // ---- données ----------------------------------------------------------------------------------
+  function poll() {
+    if (document.hidden) return;
+    api("state").then(function (s) {
+      tables = s.tables || [];
+      live = (s.queues || []).filter(function (q) { return q.table; })[0] || null; liveAt = Date.now();
+      var want = live && live.table ? live.table : (WANT_TABLE && tables.some(function (t) { return t.id === WANT_TABLE; }) ? WANT_TABLE : null);
+      if (!want && !tableId && tables.length) want = tables[0].id;
+      if (want && want !== tableId && !loading) { loadTable(want); return; }
+      if (table && tonightCycle() !== cycle_ti) buildCycle();
+      if (!tables.length) message("Aucune table de routes sur le suiveur.", "Ouvrir la carte");
+    }).catch(function (e) { if (!table) message("Suiveur injoignable : " + e.message, "Ouvrir la carte"); });
+  }
+  // presque aucune interface : un toucher remontre le titre ; le curseur disparaît
+  var idleT = 0;
+  function wake() {
+    document.body.className = ""; clearTimeout(idleT); idleT = setTimeout(function () { document.body.className = "idle"; }, 2500);
+  }
+  var pts = {}, pinchD = 0, lastTap = 0;
+  function spread() {
+    var ids = Object.keys(pts); if (ids.length < 2) return 0;
+    var a = pts[ids[0]], b = pts[ids[1]]; return Math.sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y));
+  }
+  window.addEventListener("pointerdown", function (e) {
+    pts[e.pointerId] = { x: e.clientX, y: e.clientY }; pinchD = spread();
+    var now = performance.now();
+    if (Object.keys(pts).length === 1) {
+      if (now - lastTap < 320) setZoom(1);   // double toucher : cadrage automatique
+      lastTap = now;
+    }
+    titleUntil = now + 8000; wake();
+  });
+  window.addEventListener("pointermove", function (e) {
+    if (!pts[e.pointerId]) return;
+    pts[e.pointerId] = { x: e.clientX, y: e.clientY };
+    var d = spread();
+    if (d && pinchD) setZoom(userZoom * pinchD / d);   // écarter les doigts : on s'approche ; les rapprocher : on recule
+    if (d) pinchD = d;
+  });
+  function lift(e) { delete pts[e.pointerId]; pinchD = spread(); }
+  window.addEventListener("pointerup", lift);
+  window.addEventListener("pointercancel", lift);
+  window.addEventListener("wheel", function (e) { e.preventDefault(); setZoom(userZoom * Math.exp(e.deltaY * 0.0015)); wake(); }, { passive: false });
+  window.addEventListener("mousemove", wake);
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) poll(); });
+  wake(); resize(); poll(); setInterval(poll, 3000); requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
