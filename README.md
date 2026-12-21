@@ -328,6 +328,12 @@ avec un fondu enchaîné continu : à l'oreille, une seconde de montée et quelq
   à 240 ms de la grille du morceau, et B entrait à presque une demi-pulsation de A. Sur 1378 fenêtres,
   126 sont corrigées ; là où l'on entend une grosse caisse, les temps déplacés retombent dessus dans
   27 fenêtres et s'en écartent dans 7.
+- le début du morceau suivant reste en mémoire pendant qu'on en lit les 96 premières secondes d'avance
+  (`audio_buffer.py`). Sur un tampon plein (300 s, réglage « équilibré » : « maximum » demande 8 Go de
+  RAM), chaque lecture jetait la seconde la plus ancienne ; au moment du mix, Music Assistant voyait le
+  début du morceau perdu et refusait le fondu (« its audio is no longer valid »), puis lâchait aussi la
+  fin retenue du morceau, d'où un second enchaînement sec juste après. Le 20 décembre : 4 refus sur 6
+  mix, 8 enchaînements secs sur 10.
 
 Un mix plus court que 12 mesures garde le comportement d'origine. Mesuré hors ligne à 124 BPM : 62 s de
 mix, 12 s de montée, 38 s ensemble, 12 s de sortie.
@@ -342,12 +348,13 @@ ma-patch/smartfades.sh revert --restart
 Le patch vit dans le conteneur de l'add-on : une mise à jour de Music Assistant, un redémarrage de
 l'add-on ou de la machine l'efface. `status` le dit ; `apply` le remet. Après une mise à jour, si le code
 a bougé, `apply` refuse sans rien toucher : il faut adapter le patch. Sous Home Assistant OS, `docker`
-n'est accessible que depuis l'add-on « Advanced SSH & Web Terminal », mode protection désactivé.
+n'est accessible que depuis l'add-on « Advanced SSH & Web Terminal », mode protection désactivé. Il
+écoute sur un autre port que « Terminal & SSH » (2222 ici) : `export MA_DOCKER_SSH_OPTS="-p 2222"`.
 
 ## La page
 
 `out/map.html` s'ouvre depuis le disque (Chrome) : carte t-SNE ou UMAP, couleur par cluster, tempo,
-mode ou style Discogs ; le réseau de routes dessiné sous les points. Un clic sur un point le joue puis
+mode ou style Discogs ; les cycles dessinés sous les points. Un clic sur un point le joue puis
 enchaîne la suite de sa route ; à chaque intersection, la liste propose de changer de route.
 
 ## Existant consulté

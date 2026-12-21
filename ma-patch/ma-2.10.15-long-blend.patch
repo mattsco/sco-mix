@@ -758,6 +758,36 @@ index dc2cb39..b90b96f 100644
              )
          )
          return filters
+diff --git a/music_assistant/controllers/streams/audio_buffer.py b/music_assistant/controllers/streams/audio_buffer.py
+--- a/music_assistant/controllers/streams/audio_buffer.py
++++ b/music_assistant/controllers/streams/audio_buffer.py
+@@ -49,6 +49,10 @@
+     from music_assistant.mass import MusicAssistant
+ 
+ LOGGER = logging.getLogger(f"{MASS_LOGGER_NAME}.audio_buffer")
++
++# sco-mix long-blend patch: seconds at the start of a track kept while its fade-in is
++# prefetched (SMART_CROSSFADE_DURATION is 96 under the patch), with some margin
++_SCOMIX_FADE_IN_KEEP_CHUNKS: Final = 120
+ 
+ # Callback signature for cancel observers: invoked when the buffer is cancelled/cleared.
+ CancelCallback = Callable[[], None]
+@@ -709,8 +713,15 @@
+ 
+         # free space for the producer when buffer is at capacity,
+         # but only if the producer is still running and needs space
++        # sco-mix long-blend patch: never while reading the fade-in window. The flow
++        # stream prefetches the next track's first SMART_CROSSFADE_DURATION (96 s) while
++        # the outgoing tail is held back; on a full buffer each of those reads used to
++        # drop the oldest second, so at the boundary is_valid() saw the track's start
++        # gone and the blend was refused ("its audio is no longer valid"), which also
++        # cost the next transition its held-back tail. 4 blends out of 6 on 2026-12-20.
+         if (
+             len(self._chunks) >= self.max_size_seconds
++            and chunk_number >= _SCOMIX_FADE_IN_KEEP_CHUNKS
+             and not self._eof_received
+             and self._producer_task
+             and not self._producer_task.done()
 diff --git a/tests/controllers/streams/smart_fades/test_scomix_long_blend.py b/tests/controllers/streams/smart_fades/test_scomix_long_blend.py
 new file mode 100644
 index 0000000..66704bb
