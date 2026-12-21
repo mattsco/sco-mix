@@ -1,10 +1,17 @@
 """Carte 2D (t-SNE et UMAP) + clusters + page HTML (out/<slug>/map.html).
 
     sco-mix map [--k 8] [--features dj|combined_effnet|effnet|handcrafted|clap|combined]
+    sco-mix map --dims 3 [--seeds 3]   essai 3D : voisinages gardés par t-SNE 2D et 3D, rien n'est écrit
 
 Le clustering se fait dans l'espace d'origine (réduit par PCA), pas sur les
 coordonnées t-SNE : t-SNE déforme les distances et les densités, ses « îlots »
 ne sont pas des preuves de clusters. La carte sert à voir, les clusters à couper.
+
+`--dims 3` est un essai à côté de la carte 2D, qui reste celle du suiveur : t-SNE à 3 dimensions (mêmes
+features, même PCA, même perplexité), comparé à la 2D sur la conservation des voisins de l'espace de
+départ (la PCA 30) : rappel des k plus proches voisins (k = 5, 10, 20) et `trustworthiness`, sur
+plusieurs graines (avec init="pca", celle de la carte, la graine ne change rien : les graines ne varient
+qu'avec init="random", affiché aussi). En 3D, exagération du début à 2 au lieu de 12 (voir TSNE_3D). Il n'écrit aucun fichier ; la table 3D vient de `sco-mix routes --dims 3`.
 """
 import argparse
 import warnings
@@ -15,7 +22,8 @@ import numpy as np
 import pandas as pd
 from sklearn.cluster import AgglomerativeClustering
 from sklearn.decomposition import PCA
-from sklearn.manifold import TSNE
+from sklearn.manifold import TSNE, trustworthiness
+from sklearn.neighbors import NearestNeighbors
 from sklearn.metrics import silhouette_score
 from sklearn.preprocessing import StandardScaler
 import umap
@@ -147,10 +155,50 @@ def reduce(X):
     return PCA(n_components=min(30, X.shape[1]), random_state=0).fit_transform(X)
 
 
-def tsne_xy(Xp):
+# En 3D, l'exagération du début (12 par défaut) fige la petite playlist (53 morceaux) dans un mauvais minimum :
+# KL 1,55 contre 0,34 en 2D, rappel des 5 voisins 0,23 contre 0,53. À 2, la 3D garde mieux les voisins que
+# la 2D sur les deux playlists (sur la grande, 2 ou 12 donnent la même carte, à 0,01 près).
+TSNE_3D = {"early_exaggeration": 2.0, "max_iter": 3000}
+
+
+def tsne_xy(Xp, dims=2, seed=0, init="pca"):
     n = len(Xp)  # petites playlists : la perplexité doit rester sous n
-    return TSNE(n_components=2, perplexity=min(30, max(5, (n - 1) // 3)), init="pca", learning_rate="auto",
-                random_state=0).fit_transform(Xp)
+    extra = TSNE_3D if dims == 3 else {}
+    return TSNE(n_components=dims, perplexity=min(30, max(5, (n - 1) // 3)), init=init, learning_rate="auto",
+                random_state=seed, **extra).fit_transform(Xp)
+
+
+def knn_recall(Xp, Y, k):
+    """Part des k plus proches voisins de chaque morceau dans l'espace de départ qui le restent sur la carte."""
+    a = NearestNeighbors(n_neighbors=k).fit(Xp).kneighbors(return_distance=False)
+    b = NearestNeighbors(n_neighbors=k).fit(Y).kneighbors(return_distance=False)
+    return float(np.mean([len(set(x) & set(y)) / k for x, y in zip(a, b)]))
+
+
+def neighbourhoods(Xp, dims=(2, 3), seeds=(0, 1, 2), inits=("pca", "random"), ks=(5, 10, 20)) -> pd.DataFrame:
+    """Voisinages gardés par t-SNE, par nombre de dimensions, initialisation et graine."""
+    rows = []
+    for init in inits:
+        for d in dims:
+            for s in seeds:
+                Y = tsne_xy(Xp, d, s, init)
+                rows.append({"dims": d, "init": init, "seed": s,
+                             **{f"recall@{k}": knn_recall(Xp, Y, k) for k in ks},
+                             **{f"trust@{k}": trustworthiness(Xp, Y, n_neighbors=k) for k in ks}})
+    return pd.DataFrame(rows)
+
+
+def neighbourhood_report(Xp, seeds=3):
+    res = neighbourhoods(Xp, seeds=tuple(range(seeds)))
+    cols = [c for c in res.columns if "@" in c]
+    g = res.groupby(["init", "dims"])[cols]
+    m, sd = g.mean(), g.std().fillna(0.0)
+    print(f"\nVoisinages de l'espace de départ (PCA {Xp.shape[1]}) gardés par t-SNE, {seeds} graines (moyenne ± écart type)\n")
+    print("| init | dims | " + " | ".join(cols) + " |")
+    print("|---" * (len(cols) + 2) + "|")
+    for (init, d), r in m.iterrows():
+        print(f"| {init} | {d}D | " + " | ".join(f"{r[c]:.3f} ± {sd.loc[(init, d), c]:.3f}" for c in cols) + " |")
+    return res
 
 
 def style_zscores(df):
@@ -199,6 +247,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="sco-mix map")
     ap.add_argument("--k", type=int, default=8)
     ap.add_argument("--features", default=CFG.features, choices=FEATURES)
+    ap.add_argument("--dims", type=int, default=2, choices=(2, 3),
+                    help="3 : essai t-SNE 3D, compare les voisinages gardés en 2D et en 3D et n'écrit rien")
+    ap.add_argument("--seeds", type=int, default=3, help="--dims 3 : graines par configuration")
     args = ap.parse_args(argv)
 
     df = load()
@@ -206,6 +257,10 @@ def main(argv=None):
     print(f"{len(df)} morceaux, {X.shape[1]} dimensions ({args.features})")
 
     Xp = reduce(X)
+    if args.dims == 3:
+        neighbourhood_report(Xp, args.seeds)
+        print("\nRien d'écrit : la table 3D vient de `sco-mix routes --dims 3`.")
+        return
     args.k = min(args.k, max(2, len(df) // 10))  # petites playlists : ~10 morceaux par cluster en moyenne
     for k in range(4, min(17, len(df) // 3), 2):
         lab = AgglomerativeClustering(n_clusters=k, linkage="ward").fit_predict(Xp)

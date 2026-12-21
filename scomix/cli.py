@@ -5,7 +5,8 @@
     sco-mix fetch              lire la playlist dans Music Assistant
     sco-mix analyze [--clap]   features librosa, Discogs-EffNet, tonalités S-KEY et EDMA (+ CLAP)
     sco-mix map                t-SNE, UMAP, clusters → out/map.html
-    sco-mix routes             réseau de routes → data/playlists/<slug>/route_table.json, out/<slug>/roads.js
+    sco-mix routes             grand cycle par tous les morceaux → data/playlists/<slug>/route_table.json, out/<slug>/roads.js
+    sco-mix map|routes --dims 3   essai 3D, à côté de la 2D : voisinages comparés ; cycles → out/<slug>/route_table_3d.json
     sco-mix push [--addon]     table de routes (et add-on) → machine Home Assistant
     sco-mix follow [--dry-run] [--duration 30]   suiveur ici (test), au lieu de l'add-on
     sco-mix simulate [--runs 5]  soirées simulées sur les routes : pas, sauts, variété

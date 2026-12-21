@@ -5,8 +5,8 @@
 Deux jeux de paires, mesurés de la même façon :
 
 - les `nn` plus proches voisins de chaque morceau (distance euclidienne après la PCA 30 de la carte) ;
-- les **pas des routes** : t-SNE, arbre couvrant, découpage et repli exactement comme `sco-mix map` et
-  `sco-mix routes` ; c'est ce que le suiveur fait jouer.
+- les **pas des routes** : t-SNE puis grand cycle exactement comme `sco-mix map` et `sco-mix routes` ;
+  c'est ce que le suiveur fait jouer.
 
 Pour chaque paire :
 
@@ -95,14 +95,11 @@ def pair_metrics(df, i, j):
     }
 
 
-def route_steps(Xp):
-    """Pas des routes, construites comme `sco-mix map` puis `sco-mix routes`."""
-    Y = tsne_xy(Xp)
-    D, adj = routes.tree(Y)
-    rs = routes.fold(routes.decompose(adj, D), D, 6)
-    i = [a for r in rs for a in r["nodes"][:-1]]
-    j = [b for r in rs for b in r["nodes"][1:]]
-    return np.array(i), np.array(j)
+def route_steps(Xp, df):
+    """Pas du premier cycle, construit comme `sco-mix map` puis `sco-mix routes`."""
+    H, _ = routes.hops(tsne_xy(Xp))
+    t = routes.cycles(H, df["tempo"].to_numpy(), df["skey_camelot"].tolist(), count=1)[0]
+    return np.array(t), np.roll(t, -1)
 
 
 def available(df, which):
@@ -160,7 +157,7 @@ def main(argv=None):
         lab = AgglomerativeClustering(n_clusters=k, linkage="ward").fit_predict(Xp)
         rows.append({"espace": which,
                      **{f"nn_{a}": b for a, b in pair_metrics(df, np.repeat(np.arange(n), args.nn), nb.ravel()).items()},
-                     **{f"route_{a}": b for a, b in pair_metrics(df, *route_steps(Xp)).items()},
+                     **{f"route_{a}": b for a, b in pair_metrics(df, *route_steps(Xp, df)).items()},
                      "silhouette": silhouette_score(Xp, lab)})
 
     res = pd.DataFrame(rows)

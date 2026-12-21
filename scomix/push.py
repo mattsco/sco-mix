@@ -2,6 +2,8 @@
 
     sco-mix push            # table de la playlist → <ha_ssh>:<ha_share>/<slug>.json (une table par playlist)
     sco-mix push --addon    # copie aussi follower/ dans le dossier des add-ons locaux (/addons, ou /local_apps)
+    sco-mix push --dims 3   # envoie la table 3D (out/<slug>/route_table_3d.json, `sco-mix routes --dims 3`) à la
+                            # place de la 2D : le suiveur suit alors les cycles 3D (vue principale : la galaxie)
 
 Le suiveur relit la table dès que le fichier change : pas besoin de le redémarrer.
 """
@@ -11,7 +13,7 @@ from pathlib import Path
 
 import json
 
-from .common import PL
+from .common import OUT, PL
 from .config import slug
 from .config import CFG
 
@@ -25,10 +27,11 @@ def ssh(*cmd):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="sco-mix push")
     ap.add_argument("--addon", action="store_true", help="copier aussi l'add-on dans /addons")
+    ap.add_argument("--dims", type=int, choices=(2, 3), default=2, help="table 2D (défaut) ou 3D")
     args = ap.parse_args(argv)
     if not CFG.ha_ssh:
         raise SystemExit("Indique ha_ssh dans sco-mix.toml.")
-    table = PL / "route_table.json"
+    table = PL / "route_table.json" if args.dims == 2 else OUT / "route_table_3d.json"
     if not table.exists():
         raise SystemExit(f"Pas de {table} : lance d'abord `sco-mix routes`.")
     name = f"{slug(CFG.playlist)}.json"

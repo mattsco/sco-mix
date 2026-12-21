@@ -1,5 +1,6 @@
-// Réseau de routes sur la carte t-SNE (out/roads.js, calculé par routes.py).
-// Clic sur un point : lecture, puis la suite de sa route. Aux intersections, la liste
+// Routes sur la carte t-SNE (out/roads.js, calculé par routes.py) : des cycles fermés depuis
+// sco-mix 0.4 (un grand cycle par soirée), un réseau de routes avant.
+// Clic sur un point : lecture, puis la suite de sa route. Aux intersections d'un réseau, la liste
 // propose de bifurquer sur l'autre route.
 (() => {
 const box = document.getElementById('route');
@@ -30,11 +31,17 @@ if (!window.ROADS) {
   return;
 }
 const byFile = new Map(P.map((p, i) => [p.f.split('/').pop(), i]));
-const R = window.ROADS.roads.map(r => ({ name: r.name, ids: r.files.map(f => byFile.get(f)).filter(i => i !== undefined) }));
+const R = window.ROADS.roads.map(r => {
+  const ids = r.files.map(f => byFile.get(f)).filter(i => i !== undefined);
+  if (r.cycle && ids.length > 1 && ids[0] === ids[ids.length - 1]) ids.pop();   // le cycle se referme sur son départ
+  return { name: r.name, ids, cycle: !!r.cycle };
+});
+const cycles = R.length > 0 && R.every(r => r.cycle);
 const mismatch = window.ROADS.features !== D.features;
 const onRoads = P.map(() => []);                 // morceau → routes qui y passent
 R.forEach((r, k) => r.ids.forEach(i => { if (!onRoads[i].includes(k)) onRoads[i].push(k); }));
-const junctions = P.map((p, i) => i).filter(i => onRoads[i].length > 1);
+// des cycles passent tous par tous les morceaux : pas d'intersection à marquer
+const junctions = cycles ? [] : P.map((p, i) => i).filter(i => onRoads[i].length > 1);
 const cam = P.map(p => { const m = /\((\d+)([AB])\)/.exec(p.key); return m ? m[1] + m[2] : ''; });
 
 let sel = null, cur = -1, excerpt = false, startT = 0;
@@ -49,7 +56,7 @@ window.onDraw = () => {
   const show = proj === 't';   // les routes sont tracées sur la carte t-SNE
   const xy = i => sx(P[i].tx) + ',' + sy(P[i].ty);
   R.forEach((r, k) => {
-    lines[k].setAttribute('points', show ? r.ids.map(xy).join(' ') : '');
+    lines[k].setAttribute('points', show ? r.ids.concat(r.cycle ? r.ids.slice(0, 1) : []).map(xy).join(' ') : '');
     lines[k].classList.toggle('sel', k === sel);
   });
   if (sel !== null && show) layer.appendChild(lines[sel]);   // la route choisie par-dessus les autres
@@ -64,6 +71,7 @@ window.onDraw = () => {
 
 // ---------- lecture le long d'une route ----------
 function playAt(k) {
+  if (sel !== null && R[sel].cycle) k = (k + R[sel].ids.length) % R[sel].ids.length;   // un cycle n'a pas de fin
   if (sel === null || k < 0 || k >= R[sel].ids.length) { cur = -1; renderList(); return; }
   cur = k; play(R[sel].ids[k]);
   audio.addEventListener('loadedmetadata', () => {
@@ -97,8 +105,8 @@ function m3u() {
 // ---------- panneau ----------
 function render() {
   box.innerHTML = `<div class="card">
-    <div class="sum">${R.length} routes · ${junctions.length} intersections</div>
-    <div class="hint">Clique un point : la lecture suit sa route. Aux intersections, la liste propose de changer de route.${proj !== 't' ? ' Les routes sont tracées sur la vue t-SNE.' : ''}</div>
+    <div class="sum">${cycles ? `${R.length} cycle${R.length > 1 ? 's' : ''} par tous les morceaux` : `${R.length} routes · ${junctions.length} intersections`}</div>
+    <div class="hint">${cycles ? 'Clique un point : la lecture suit le cycle choisi.' : 'Clique un point : la lecture suit sa route. Aux intersections, la liste propose de changer de route.'}${proj !== 't' ? ' Les routes sont tracées sur la vue t-SNE.' : ''}</div>
     ${mismatch ? `<div class="hint"><b>Attention :</b> routes calculées sur « ${esc(window.ROADS.features)} », carte sur « ${esc(D.features)} ». Relance <code>routes.py</code>.</div>` : ''}
     <div class="row"><select id="rsel"><option value="">Choisir une route…</option>${R.map((r, k) =>
       `<option value="${k}" ${k === sel ? 'selected' : ''}>${esc(r.name)} (${r.ids.length})</option>`).join('')}</select></div>
@@ -118,7 +126,7 @@ function renderList() {
     const li = document.createElement('li'); if (k === cur) li.classList.add('cur');
     const db = k ? P[v].bpm - P[ids[k - 1]].bpm : 0;
     li.innerHTML = `${esc(P[v].a)} — ${esc(P[v].t)} <span class="tr">${P[v].bpm} · ${cam[v]}${k ? ` · ${db >= 0 ? '+' : ''}${db.toFixed(1)}` : ''}</span>`;
-    const others = onRoads[v].filter(r => r !== sel);
+    const others = cycles ? [] : onRoads[v].filter(r => r !== sel);
     if (others.length) {
       const x = document.createElement('span'); x.className = 'x'; x.textContent = 'croisement : ';
       others.forEach((r, n) => {

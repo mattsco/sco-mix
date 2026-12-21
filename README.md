@@ -5,7 +5,7 @@ morceaux voisins sur cette carte, puis faire suivre ces routes à la lecture : q
 de Music Assistant est actif, chaque transition mixe deux morceaux qui se ressemblent.
 
 ```
-Music Assistant ──fetch──▶ analyse audio ──▶ carte t-SNE ──▶ réseau de routes ──push──▶ add-on suiveur ──▶ file de lecture
+Music Assistant ──fetch──▶ analyse audio ──▶ carte t-SNE ──▶ grand cycle ──push──▶ add-on suiveur ──▶ file de lecture
  (playlist)                (librosa,          + clusters      (arbre couvrant,          (Home Assistant)     (Smart Fade)
                             Discogs-EffNet)                    intersections)
 ```
@@ -35,8 +35,10 @@ uv run sco-mix push --addon           # la première fois : copier aussi l'add-o
 uv run sco-mix -p "Ma playlist" fetch     # lit la playlist dans Music Assistant → data/playlists/<slug>/tracks.parquet
 uv run sco-mix -p "Ma playlist" analyze   # librosa, Discogs-EffNet, tonalités S-KEY et EDMA (≈ 3 s par morceau ; --clap en plus)
 uv run sco-mix -p "Ma playlist" map       # t-SNE, UMAP, clusters → out/<slug>/map.html
-uv run sco-mix -p "Ma playlist" routes    # réseau de routes → data/playlists/<slug>/route_table.json
+uv run sco-mix -p "Ma playlist" routes    # grand cycle → data/playlists/<slug>/route_table.json
 uv run sco-mix -p "Ma playlist" simulate  # soirées simulées : pas, sauts hors route, variété
+uv run sco-mix -p "Ma playlist" map --dims 3      # essai 3D : voisinages gardés en 2D et en 3D (n'écrit rien)
+uv run sco-mix -p "Ma playlist" routes --dims 3   # essai 3D : cycles sur la carte 3D → out/<slug>/route_table_3d.json
 uv run sco-mix -p "Ma playlist" push      # table → <ha_share>/<slug>.json sur la machine Home Assistant
 uv run sco-mix follow --dry-run --duration 30   # le suiveur ici, sans toucher à la file : tables locales
                                                 # (data/playlists/*), ou --table <dossier> pour d'autres
@@ -58,8 +60,8 @@ l'option `table` de l'add-on doit pointer sur le dossier (`/share/sco-mix`).
 **Petites playlists.** La perplexité de t-SNE, le voisinage d'UMAP et le nombre de clusters
 s'adaptent à la taille (perplexité ≤ (n − 1)/3, ~10 morceaux par cluster en moyenne ; Ward peut
 quand même isoler un morceau atypique). Sur une playlist
-d'une cinquantaine de morceaux, attendre 2 à 5 routes ; `sco-mix routes --fold 2` en donne plus et plus
-courtes.
+d'une cinquantaine de morceaux, le cycle passe aussi par tous les morceaux ; `sco-mix routes --cycles 3`
+en donne un de plus pour varier les soirées.
 
 ## Méthode
 
@@ -151,17 +153,65 @@ rien. Un cluster est nommé par les styles Discogs qui le distinguent du reste d
 
 ### Routes
 
-Une route ne relie que des morceaux **voisins sur la carte** :
+Un **grand cycle** passe par tous les morceaux, chacun suivi d'un **voisin sur la carte** : pas de
+cul-de-sac, pas d'aller-retour, pas de bout de route où sauter ailleurs. C'est un voyageur de commerce
+(cycle hamiltonien), résolu par recherche locale itérée (`scomix/tsp.py`, numba) : 2-opt et Or-opt sur
+les 12 voisins les moins chers de chaque morceau, doubles ponts locaux, 8 redémarrages. La méthode vient
+des meilleurs du Traveling Santa Problem de Kaggle (2012).
 
-1. **arbre couvrant minimal** des points t-SNE : le réseau le plus court qui relie tous les morceaux ;
-2. **découpage en routes** : la route principale est le plus long chemin de l'arbre ; à chaque
-   embranchement, la branche la plus longue continue la route et les autres deviennent des routes qui
-   partent de ce point, une **intersection** ;
-3. les branches de 6 morceaux ou moins (`--fold`) sont repliées dans la route voisine, pour que chaque
-   morceau soit sur une route.
+Coût d'un pas, en distances médianes au plus proche voisin sur la carte (h) :
+h + max(0, h − 2)² + tolérances de 2,5 % de tempo au-delà de la première (2 au plus) + 1 si les
+tonalités sont incompatibles. Le carré évite les longs pas plutôt que de raccourcir le total ; la carte
+plutôt que l'espace complet, parce qu'un cycle optimisé dans l'espace complet traverse les îlots de la
+carte (pas jusqu'à 48 nn) pour un gain de voisinage minime (rang médian 2 au lieu de 3).
 
-Sur la playlist de test : 27 routes (8 à 205 morceaux), 25 intersections, tous les morceaux couverts ;
-un pas vaut en médiane 1,5 fois la distance au plus proche voisin, contre 27 fois en lecture aléatoire.
+Deux cycles par défaut (`--cycles`) : le second paie 0,6 de plus (`--spread`) sur chaque pas du premier
+et n'en garde que 44 % ; le suiveur en prend un par soirée.
+
+| Sweet (782 morceaux), soirée complète | longueur | pas médian | p95 | max | pas > 5 nn | tempo ≤ 2,5 % | tonalités | mix long |
+|---|---|---|---|---|---|---|---|---|
+| avant : arbre découpé en 29 routes | 1 521 | 1,52 | 4,58 | 51 | 35 | 0,88 | 0,92 | 0,92 |
+| cycle 1 | 1 238 | 1,47 | 2,94 | 7,1 | 4 | 0,90 | 0,96 | 0,95 |
+| cycle 2 | 1 302 | 1,62 | 3,03 | 7,1 | 4 | 0,90 | 0,95 | 0,95 |
+
+Le plus long pas (7,1) entre dans un îlot de cinq morceaux ; aucun cycle ne peut faire mieux que 6,6
+(chaque arête de l'arbre couvrant minimal sépare deux groupes, qu'un cycle traverse deux fois).
+
+### Essai : carte et cycle en 3D
+
+`sco-mix map --dims 3` et `sco-mix routes --dims 3` refont la carte en t-SNE 3D (mêmes features, même
+PCA, même perplexité) et les cycles sur ses distances, avec le même coût. La 2D reste en service : rien
+n'est écrit dans `data/playlists/`, ni dans les fichiers de la carte 2D. La table 3D
+(`out/<slug>/route_table_3d.json`) a le format de `route_table.json`, plus `xyz` (centré, dans [-1, 1]).
+En 3D, l'exagération du début de t-SNE passe de 12 à 2 : à 12, la petite playlist restait dans un
+mauvais minimum (KL 1,55 contre 0,34 en 2D).
+
+Voisins de l'espace de départ (PCA 30) gardés par la carte (init PCA ; sur 3 graines en init aléatoire,
+écarts ≤ 0,01) :
+
+| | rappel 5 | rappel 10 | rappel 20 | trustworthiness 10 |
+|---|---|---|---|---|
+| Sweet (782), 2D | 0,49 | 0,48 | 0,48 | 0,970 |
+| Sweet (782), 3D | 0,54 | 0,53 | 0,54 | 0,980 |
+| Winter 26 (53), 2D | 0,53 | 0,57 | 0,68 | 0,843 |
+| Winter 26 (53), 3D | 0,62 | 0,61 | 0,70 | 0,856 |
+
+Cycles (moyenne des 2 cycles), pas mesurés dans l'espace de départ, en distances médianes au plus
+proche voisin, la seule mesure commune aux deux cartes :
+
+| | features méd / p95 / max | pas > 3 | carte méd / p95 / max | tempo ≤ 2,5 % | tonalités | mix long |
+|---|---|---|---|---|---|---|
+| Sweet, 2D (en service) | 1,19 / 2,04 / 4,2 | 7,5 | 1,55 / 2,99 / 7,1 | 0,90 | 0,96 | 0,95 |
+| Sweet, 3D | 1,19 / 1,92 / 3,6 | 4,5 | 1,80 / 3,61 / 5,4 | 0,90 | 0,96 | 0,96 |
+| Winter 26, 2D (en service) | 1,23 / 1,94 / 2,2 | 0 | 1,69 / 2,73 / 3,0 | 0,27 | 0,46 | 0,16 |
+| Winter 26, 3D | 1,32 / 1,86 / 1,9 | 0 | 1,49 / 2,41 / 3,1 | 0,42 | 0,61 | 0,37 |
+
+La 3D garde mieux les voisins et raccourcit les pires pas (p95, max) ; le pas médian ne bouge pas, ni
+tempo et tonalités sur Sweet. Sur Winter 26, le gain en tempo et tonalités vient surtout de l'échelle :
+en 3D, chaque morceau a 10,5 voisins à moins de 2 nn contre 3,2 en 2D, le terme de carte départage
+moins et le tempo plus. La carte 2D, distances multipliées par 0,58 pour avoir autant de voisins à
+moins de 2 nn, fait presque aussi bien (mix long 0,32). Les cycles 3D tracés sur la carte 2D font des
+sauts jusqu'à 42 nn (Sweet) : ils ne se dessinent que sur la vue 3D.
 
 ### Suiveur
 
@@ -175,9 +225,11 @@ prise en charge, et la route continue à partir de ce morceau. Et si l'on lance 
 morceau d'une playlist cartographiée dans n'importe quelle file (le réveil, une radio, une file « hors
 carte »), la route repart de lui, sur sa propre carte, et ne retombe plus sur l'autre playlist (0.2.9). Sur une file cartographiée :
 
-- il avance sur la route vers le voisin pas encore joué ;
-- à une intersection, il **tire au sort** la branche, pour que deux soirées ne se ressemblent pas ;
-- au bout d'une route, il saute au morceau non joué le plus proche sur la carte ;
+- il avance sur le **cycle de la soirée** (deux cycles, l'un après l'autre d'un jour à l'autre, pour que
+  deux soirées ne se ressemblent pas), dans le sens d'où l'on vient ; un morceau lancé depuis la carte
+  part du côté où il reste le plus de morceaux non joués ;
+- si ses deux voisins de cycle sont déjà joués, il prend un voisin libre sur l'autre cycle, sinon le
+  morceau non joué le plus proche sur la carte ;
 - il place ce morceau en « suivant » dans la file (déplacé s'il y est déjà, ajouté sinon), et le fondu
   enchaîné fait la transition ;
 - « déjà joué » se lit dans la file (ce qui précède le morceau en cours) : rien n'est perdu si l'add-on
@@ -194,10 +246,10 @@ défaut), le suiveur allume le fondu quand une file cartographiée démarre et l
 autre chose, s'il l'avait allumé lui-même. Il suffit donc de couper le fondu du lecteur une fois : il ne
 se rallume que pour les routes.
 
-Aucune playlist n'est créée. En simulation sur la playlist de test, une soirée complète joue chaque
-morceau une fois, avec un pas médian de 1,6 fois la distance au plus proche voisin ; il reste un saut
-à chaque bout de route (≈ 5 % des transitions). Deux soirées partant du même morceau n'ont que 2 % de
-morceaux à la même place sur les 50 premiers.
+Aucune playlist n'est créée. En simulation sur Sweet (`sco-mix simulate`), une soirée complète joue
+chaque morceau une fois, sans un seul pas hors du cycle (contre une cinquantaine de sauts en bout de
+route avec l'ancien réseau). Deux soirées de suite partant du même morceau n'ont que 2 % de morceaux à
+la même place sur les 50 premiers.
 
 ### Écouter les transitions : le jeu de test
 
