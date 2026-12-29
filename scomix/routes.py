@@ -57,7 +57,7 @@ from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components, minimum_spanning_tree
 from scipy.spatial.distance import pdist, squareform
 
-from . import tsp
+from . import cache, tsp
 from .common import DATA, OUT, PL, WEB
 from .config import CFG
 
@@ -254,7 +254,7 @@ def main_3d(df, features, Y2, tempo, cam, args):
     table["dims"] = 3
     OUT.mkdir(parents=True, exist_ok=True)
     out = OUT / "route_table_3d.json"
-    out.write_text(json.dumps(table, ensure_ascii=False))
+    cache.write_text(out, json.dumps(table, ensure_ascii=False))
     print(f"\n→ {out} (essai 3D, hors du dossier du suiveur)")
 
 
@@ -287,7 +287,7 @@ def main(argv=None):
 
     table = route_table(df, features, Y, roads, tempo, cam)
     PL.mkdir(parents=True, exist_ok=True)
-    (PL / "route_table.json").write_text(json.dumps(table, ensure_ascii=False))
+    cache.write_text(PL / "route_table.json", json.dumps(table, ensure_ascii=False))
 
     data = {
         "features": features,

@@ -7,11 +7,13 @@
     sco-mix map                t-SNE, UMAP, clusters → out/map.html
     sco-mix routes             grand cycle par tous les morceaux → data/playlists/<slug>/route_table.json, out/<slug>/roads.js
     sco-mix map|routes --dims 3   essai 3D, à côté de la 2D : voisinages comparés ; cycles → out/<slug>/route_table_3d.json
-    sco-mix push [--addon]     table de routes (et add-on) → machine Home Assistant
+    sco-mix push [--addon] [--dims 2|3]   table de routes (et add-on) → machine Home Assistant ; sans --dims,
+                               2D ou 3D comme la table en service
     sco-mix follow [--dry-run] [--duration 30]   suiveur ici (test), au lieu de l'add-on
     sco-mix simulate [--runs 5]  soirées simulées sur les routes : pas, sauts, variété
     sco-mix eval               comparer les espaces de features
     sco-mix all                fetch, analyze, map, routes, push, pour chaque playlist de `playlists`
+                               (en 3D aussi si la table en service est en 3D)
     sco-mix testkit gen|table  jeu de test synthétique pour écouter les transitions (voir scomix/testkit.py)
     sco-mix tracks audit|clean <dossier> [--apply]   contrôle des fichiers audio : silences, sonie, écrêtage, stéréo,
                                faux sans-perte, tags, pochettes, doublons ; clean corrige sans perte (voir scomix/tracks.py)
@@ -74,8 +76,17 @@ def main():
         names = [os.environ["SCOMIX_PLAYLIST"]] if os.environ.get("SCOMIX_PLAYLIST") else CFG.playlists
         for name in names:   # un processus par playlist : chemins et config propres à chacune
             print(f"=== {name}", flush=True)
-            for step in ("fetch", "analyze", "map", "routes", "push"):
-                subprocess.run([sys.executable, "-m", "scomix.cli", "-p", name, step], check=True)
+            run = lambda *step: subprocess.run([sys.executable, "-m", "scomix.cli", "-p", name, *step], check=True)
+            for step in ("fetch", "analyze", "map", "routes"):
+                run(step)
+            # une table 3D en service reste en 3D (voir push.py) : ses cycles sont refaits aussi
+            dims = 2
+            if CFG.ha_ssh:
+                from .push import served_dims
+                dims = served_dims(name)
+            if dims == 3:
+                run("routes", "--dims", "3")
+            run("push", "--dims", str(dims))
     else:
         raise SystemExit(f"Commande inconnue : {cmd}\n{__doc__}")
 

@@ -27,17 +27,24 @@ def list_tracks() -> list[Path]:
 
     Après `sco-mix fetch` : les morceaux de la playlist Music Assistant (data/playlists/<slug>/tracks.parquet),
     retrouvés sur le disque local par `audio_root`. Sinon : tous les fichiers de `audio_dir`.
-    La clé d'un morceau dans toute l'analyse est son nom de fichier.
+    La clé d'un morceau dans toute l'analyse est son nom de fichier : à nom égal, seul le premier est gardé.
     """
     tracks = PL / "tracks.parquet"
     if tracks.exists():
         import pandas as pd
         df = pd.read_parquet(tracks)
         paths = [Path(p) for p in df["local_path"] if p]
-        return sorted(p for p in paths if p.exists())
+        return unique_names(sorted(p for p in paths if p.exists()))
     if CFG.audio_dir is None:
         raise SystemExit(f"Ni {tracks} (sco-mix fetch) ni audio_dir dans sco-mix.toml.")
     return sorted(p for p in CFG.audio_dir.iterdir() if p.suffix.lower() in AUDIO_EXT)
+
+
+def unique_names(paths: list[Path]) -> list[Path]:
+    first = {}
+    for p in paths:
+        first.setdefault(p.name, p)
+    return list(first.values())
 
 
 def read_tags(path: Path) -> dict:

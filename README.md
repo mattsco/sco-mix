@@ -29,6 +29,7 @@ les fichiers audio de la playlist accessibles en local (copie ou partage monté)
 
 ```bash
 uv run sco-mix all                    # toutes les playlists de `playlists` : fetch, analyze, map, routes, push
+                                      # (cycles 3D refaits et envoyés si la table en service est en 3D)
 uv run sco-mix push --addon           # la première fois : copier aussi l'add-on suiveur (voir follower/README.md)
 
 # ou pas à pas, pour une playlist (-p, sinon la première de la liste)
@@ -39,7 +40,8 @@ uv run sco-mix -p "Ma playlist" routes    # grand cycle → data/playlists/<slug
 uv run sco-mix -p "Ma playlist" simulate  # soirées simulées : pas, sauts hors route, variété
 uv run sco-mix -p "Ma playlist" map --dims 3      # essai 3D : voisinages gardés en 2D et en 3D (n'écrit rien)
 uv run sco-mix -p "Ma playlist" routes --dims 3   # essai 3D : cycles sur la carte 3D → out/<slug>/route_table_3d.json
-uv run sco-mix -p "Ma playlist" push      # table → <ha_share>/<slug>.json sur la machine Home Assistant
+uv run sco-mix -p "Ma playlist" push      # table → <ha_share>/<slug>.json sur la machine Home Assistant,
+                                          # 2D ou 3D comme celle en service (--dims 2 ou --dims 3 pour en changer)
 uv run sco-mix follow --dry-run --duration 30   # le suiveur ici, sans toucher à la file : tables locales
                                                 # (data/playlists/*), ou --table <dossier> pour d'autres
 uv run sco-mix eval                       # comparer les espaces de features
@@ -49,7 +51,12 @@ uv run sco-mix tracks clean <dossier> --apply   # corrige sans perte ce qui peut
 
 L'analyse audio est un cache partagé par toutes les playlists (`data/`), et reprend là où elle s'est
 arrêtée : un morceau déjà analysé pour une playlist ne l'est pas une deuxième fois. `data/` et `out/`
-restent en local (ignorés par git).
+restent en local (ignorés par git). Un fichier dont la date ou la taille a changé depuis son analyse est
+réanalysé. Les analyses faites avant ce contrôle sont gardées, sauf si le fichier audio est plus récent que
+le cache. Les caches sont remplacés d'un seul coup : une coupure pendant l'écriture n'en abîme aucun.
+
+Si quelques morceaux n'ont pas de tonalité S-KEY (3, ou 5 % de la playlist), celle de librosa la remplace
+et la commande les nomme ; au-delà, l'espace `dj` demande de finir l'analyse.
 
 **Depuis la version 0.1** (une seule playlist) : remplacer `playlist = "…"` par `playlists = ["…"]`
 dans `sco-mix.toml`, déplacer `data/tracks.parquet` et `data/route_table.json` dans

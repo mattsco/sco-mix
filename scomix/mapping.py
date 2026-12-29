@@ -56,6 +56,9 @@ FEATURES = ["combined", "clap", "handcrafted", "effnet", "combined_effnet", "dj"
 DJ_TEMPO = 0.4   # distance ajoutée par 2,5 % d'écart de tempo (ce qu'un DJ tolère pour un fondu propre)
 DJ_KEY = 1.0     # rayon de la roue Camelot : ±1 case = 0,52, cases opposées = 2
 DJ_MODE = 0.52   # A ↔ B (relative majeure / mineure, même numéro) : autant que ±1 case
+# Part de la playlist qui peut manquer de tonalité S-KEY (celle de librosa la remplace), et minimum en morceaux
+SKEY_MISSING = 0.05
+SKEY_MISSING_MIN = 3
 # Pour nommer un cluster, on ne garde que les styles Discogs qui pèsent dans la playlist :
 # centrer-réduire un style quasi absent (Polka, Grindcore…) ferait ressortir du bruit.
 N_STYLES = 60
@@ -84,7 +87,10 @@ def load() -> pd.DataFrame:
         eff = pd.DataFrame({"file": z["files"], "effnet": list(z["emb"])})
         st = pd.read_parquet(DATA / "effnet_styles.parquet")
         st = st.rename(columns={c: f"style:{c}" for c in st.columns if c != "file"})
+        n = len(df)
         df = df.merge(eff, on="file").merge(st, on="file")
+        if len(df) < n:
+            print(f"attention : {n - len(df)} morceaux sans Discogs-EffNet — ils seront absents de la carte (sco-mix analyze)")
     # Tonalité sur la roue Camelot : deux tonalités voisines se mixent bien
     num = df["camelot"].str[:-1].astype(int)
     df["key_sin"] = np.sin(2 * np.pi * num / 12)
@@ -92,12 +98,24 @@ def load() -> pd.DataFrame:
     df["log_tempo"] = np.log2(df["tempo"])
     if (DATA / "keys.parquet").exists():   # tonalité S-KEY (celle de Smart Fades) et EDMA, keys.py
         k = pd.read_parquet(DATA / "keys.parquet")
-        if set(df["file"]) <= set(k["file"]):
-            df = df.merge(k[["file", "skey", "skey_camelot", "skey_p", "edma_camelot"]], on="file")
-        else:
-            print("tonalités S-KEY ignorées : pas calculées pour toute la playlist (sco-mix analyze)")
+        df = add_skey(df, k[["file", "skey", "skey_camelot", "skey_p", "edma_camelot"]])
     df["year"] = pd.to_numeric(df["date"].str[:4], errors="coerce")
     return df.reset_index(drop=True)
+
+
+def add_skey(df, k):
+    """Ajoute les tonalités S-KEY. Quelques morceaux sans S-KEY (fichier que l'analyse a refusé) prennent la
+    tonalité Krumhansl de librosa, moins sûre, plutôt que de bloquer toute la playlist ; `skey` et
+    `edma_camelot` y restent vides. Au-delà, c'est l'analyse qui n'a pas été finie : S-KEY est ignoré."""
+    missing = df.loc[~df["file"].isin(k["file"]), "file"].tolist()
+    if len(missing) > max(SKEY_MISSING_MIN, SKEY_MISSING * len(df)):
+        print(f"tonalités S-KEY ignorées : {len(missing)} morceaux sur {len(df)} n'en ont pas (sco-mix analyze)")
+        return df
+    df = df.merge(k, on="file", how="left")
+    df["skey_camelot"] = df["skey_camelot"].fillna(df["camelot"])
+    if missing:
+        print(f"attention : {len(missing)} morceaux sans tonalité S-KEY, celle de librosa la remplace : {', '.join(missing)}")
+    return df
 
 
 def handcrafted_matrix(df):
@@ -124,7 +142,7 @@ def camelot_xyz(camelots, mode=DJ_MODE):
 
 def dj_matrix(df):
     if "skey_camelot" not in df:
-        raise SystemExit("espace dj : tonalités S-KEY absentes, lance d'abord `sco-mix analyze` (même -p).")
+        raise SystemExit("espace dj : trop de tonalités S-KEY absentes, lance d'abord `sco-mix analyze` (même -p).")
     emb = embedding_matrix(df, "effnet")
     emb = emb / np.sqrt((emb**2).sum(1).mean())
     t = np.log2(df["tempo"].to_numpy()) / np.log2(1.025)   # en tolérances de 2,5 %

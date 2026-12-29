@@ -1,6 +1,7 @@
 """Features « faites main » avec librosa : tempo, tonalité, timbre, brillance, énergie.
 
-Sortie : data/handcrafted.parquet (une ligne par morceau). Reprend là où il s'est arrêté.
+Sortie : data/handcrafted.parquet (une ligne par morceau). Reprend là où il s'est arrêté, et refait
+les morceaux dont le fichier a changé (voir cache.py).
 """
 import sys
 import warnings
@@ -11,6 +12,7 @@ import pandas as pd
 import librosa
 from scipy.signal import find_peaks
 
+from . import cache
 from .common import DATA, list_tracks, read_tags, load_windows
 
 SR = 22050
@@ -75,6 +77,7 @@ def stats(prefix: str, m: np.ndarray, std: bool = True) -> dict:
 
 def analyse(path):
     warnings.filterwarnings("ignore")
+    stamp = cache.stamp(path)   # avant la lecture : un fichier modifié pendant l'analyse sera refait
     meta = read_tags(path)
     windows = load_windows(path, SR, meta["duration"])
     y = np.concatenate(windows)
@@ -96,7 +99,7 @@ def analyse(path):
     tonnetz = librosa.feature.tonnetz(chroma=chroma)
     rms = librosa.feature.rms(S=S)[0]
 
-    row = dict(meta)
+    row = dict(meta) | dict(zip(cache.STAMP, stamp))
     row.update(estimate_key(chroma_mean))
     row.update({
         "tempo": float(np.median(tempos)),
@@ -124,10 +127,9 @@ def analyse(path):
 def main(limit: int | None = None):
     DATA.mkdir(exist_ok=True)
     out = DATA / "handcrafted.parquet"
-    done = pd.read_parquet(out) if out.exists() else pd.DataFrame()
-    seen = set(done["file"]) if len(done) else set()
-    todo = [p for p in list_tracks() if p.name not in seen][:limit]
-    print(f"{len(seen)} déjà faits, {len(todo)} à analyser", flush=True)
+    done, todo, changed = cache.open_table(out, list_tracks())
+    todo = todo[:limit]
+    print(cache.summary(len(done), todo, changed, "analyser"), flush=True)
 
     rows, errors = [], []
     with ProcessPoolExecutor(max_workers=8) as ex:
@@ -139,11 +141,11 @@ def main(limit: int | None = None):
                 errors.append((futs[fut].name, repr(e)))
             if i % 25 == 0 or i == len(todo):
                 print(f"  {i}/{len(todo)}", flush=True)
-                pd.concat([done, pd.DataFrame(rows)], ignore_index=True).to_parquet(out)
+                cache.write_parquet(out, pd.concat([done, pd.DataFrame(rows)], ignore_index=True))
     for name, err in errors:
         print("ERREUR", name, err)
     df = pd.concat([done, pd.DataFrame(rows)], ignore_index=True)
-    df.to_parquet(out)
+    cache.write_parquet(out, df)
     print(f"→ {out} : {len(df)} morceaux, {df.shape[1]} colonnes")
 
 
