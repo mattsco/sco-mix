@@ -482,7 +482,7 @@ canvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; display: b
       KS = new Int8Array(N); for (var i = 0; i < N; i++) KS[i] = styleOf(i);
       center = [0, 0, 0];
       buildStars(); buildNebulae(); buildCycle();
-      waveKey = ""; sim = null; rings = [];
+      waveKey = ""; titleKey = ""; countKey = ""; sim = null; rings = []; orb = null;   // tout ce qui est gardé par indice
       if (window.console) console.info("galaxie : " + N + " astres, " + (placed.has3d ? "positions 3D (xyz)" : "profondeur provisoire (xy)"));
       galaxyStats.table = id; galaxyStats.has3d = placed.has3d;
       message(""); loading = false;
@@ -886,17 +886,27 @@ canvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; display: b
   }
 
   // ---- données ----------------------------------------------------------------------------------
+  // la table affichée a été repoussée (même id, autre version) : ses indices ne sont plus ceux du suiveur
+  function outdated(s) {
+    return !!table && (s.tables || []).some(function (t) { return t.id === tableId && t.version && t.version !== table.version; });
+  }
   function poll() {
     if (document.hidden) return;
     api("state").then(function (s) {
-      tables = s.tables || [];
-      live = (s.queues || []).filter(function (q) { return q.table; })[0] || null; liveAt = Date.now();
-      var want = live && live.table ? live.table : (WANT_TABLE && tables.some(function (t) { return t.id === WANT_TABLE; }) ? WANT_TABLE : null);
-      if (!want && !tableId && tables.length) want = tables[0].id;
-      if (want && want !== tableId && !loading) { loadTable(want); return; }
-      if (table && tonightCycle() !== cycle_ti) buildCycle();
-      if (!tables.length) message("Aucune table de routes sur le suiveur.", "Ouvrir la carte");
+      if (!outdated(s)) { apply(s); return; }
+      if (loading) return;
+      // recharger d'abord, appliquer l'état ensuite : jamais les indices de l'une sur les positions de l'autre
+      return loadTable(tableId).then(function () { if (outdated(s)) live = null; else apply(s); });
     }).catch(function (e) { if (!table) message("Suiveur injoignable : " + e.message, "Ouvrir la carte"); });
+  }
+  function apply(s) {
+    tables = s.tables || [];
+    live = (s.queues || []).filter(function (q) { return q.table; })[0] || null; liveAt = Date.now();
+    var want = live && live.table ? live.table : (WANT_TABLE && tables.some(function (t) { return t.id === WANT_TABLE; }) ? WANT_TABLE : null);
+    if (!want && !tableId && tables.length) want = tables[0].id;
+    if (want && want !== tableId && !loading) { loadTable(want); return; }
+    if (table && tonightCycle() !== cycle_ti) buildCycle();
+    if (!tables.length) message("Aucune table de routes sur le suiveur.", "Ouvrir la carte");
   }
   // presque aucune interface : un toucher remontre le titre ; le curseur disparaît
   var idleT = 0;

@@ -38,8 +38,15 @@ Home Assistant par l'ingress de l'add-on : carte complète, routes, style Discog
 morceau, ce qui joue et le tracé de la file, et « jouer ce morceau » (lire maintenant dans la file du
 lecteur ; le suiveur repart alors de lui). Seule la passerelle ingress (172.30.32.2) y a accès.
 
-Bouton « autre style » (0.5.0) : un appui sur un bouton physique (sujet MQTT, par exemple la molette du
-salon via Zigbee2MQTT) quitte le style en cours pour le morceau voisin au cœur d'un autre style ; la route
+Commandes qui échouent (0.5.4) : le morceau n'est tenu pour traité qu'une fois ses suivants en place. Une
+commande refusée ou sans réponse est réessayée (RETRIES), avec l'état de la file relu à ce moment-là.
+
+Table repoussée en cours de soirée (0.5.4) : une table chargée ne change jamais ; un fichier modifié en donne
+une nouvelle, et ce que le suiveur garde en indices (morceaux joués, suivants choisis) y est traduit par nom
+de fichier. `version` (empreinte du fichier) dit au panneau de recharger la sienne.
+
+Bouton « autre style » (0.5.0) : un appui sur un bouton physique (sujet MQTT, par exemple une télécommande
+via Zigbee2MQTT) quitte le style en cours pour le morceau voisin au cœur d'un autre style ; la route
 repart de lui. Aussi en POST api/other-style.
 
 Dépendance unique : websockets. Utilisable tel quel (test) ou dans l'add-on Home Assistant.
@@ -49,6 +56,7 @@ Dépendance unique : websockets. Utilisable tel quel (test) ou dans l'add-on Hom
 """
 import argparse
 import asyncio
+import hashlib
 import itertools
 import json
 import logging
@@ -64,27 +72,29 @@ from websockets.asyncio.client import connect
 
 log = logging.getLogger("sco-mix")
 
+CALL_TIMEOUT = 30          # s d'attente d'une réponse de Music Assistant
+RETRIES = (1, 5, 20)       # s avant chaque nouvel essai, quand les suivants d'un morceau n'ont pas pu être placés
+RECONNECT = 10             # s avant de se reconnecter
+
 
 def basename(path: str) -> str:
     return PurePosixPath(path.split("://", 1)[-1]).name
 
 
 class Network:
-    """Réseau de routes : morceaux, voisins, routes. Rechargé si le fichier change."""
+    """Réseau de routes : morceaux, voisins, routes. Ne change plus une fois chargé : un fichier modifié donne
+    un nouveau Network (Tables.reload), pour qu'un placement en cours finisse avec les indices de l'ancien."""
 
     def __init__(self, path: str):
-        self.path, self.mtime = path, None
-        self.reload()
-
-    def reload(self):
-        mtime = os.path.getmtime(self.path)
-        if mtime == self.mtime:
-            return
-        t = json.load(open(self.path))
-        self.mtime = mtime
+        self.path = path
+        self.mtime = os.path.getmtime(path)
+        self.raw = Path(path).read_bytes()
+        self.version = hashlib.sha1(self.raw).hexdigest()[:12]
+        t = json.loads(self.raw)
         self.playlist = t.get("playlist") or os.path.basename(self.path)
         self.uris = t["tracks"]
-        self.index = {name: i for i, name in enumerate(t["files"])}
+        self.files = t["files"]
+        self.index = {name: i for i, name in enumerate(self.files)}
         self.xy = t["xy"]
         self.roads = t["roads"]
         self.min_items = t.get("min_items")  # une petite playlist (jeu de test) peut abaisser le seuil de 20
@@ -124,9 +134,13 @@ class Network:
                 return self.index[n]
         return None
 
+    def translate(self, old: "Network", indices) -> list:
+        """Des indices de `old`, l'ancienne version de cette table, en indices d'ici ; les morceaux retirés sautent."""
+        return [self.index[old.files[i]] for i in indices if old.files[i] in self.index]
+
     def dist(self, a, b):
-        (x1, y1), (x2, y2) = self.xy[a], self.xy[b]
-        return ((x1 - x2) ** 2 + (y1 - y2) ** 2) ** 0.5
+        """Distance sur la carte que suivent les cycles : la 3D si la table en a une."""
+        return sum((x - y) ** 2 for x, y in zip(self.pos[a], self.pos[b])) ** 0.5
 
     def tonight(self) -> int:
         """Le cycle de la soirée : un sur deux d'un jour à l'autre, changé à midi (une soirée qui passe
@@ -246,11 +260,16 @@ class Tables:
             del self.nets[f]
         for f in files:
             try:
-                if f in self.nets:
-                    self.nets[f].reload()
+                old = self.nets.get(f)
+                if old is not None and os.path.getmtime(f) == old.mtime:
+                    continue
+                net = Network(f)
+                if old is not None and net.version == old.version:   # la même, poussée une seconde fois
+                    old.mtime = net.mtime
                 else:
-                    self.nets[f] = Network(f)
-            except (OSError, ValueError, KeyError) as e:   # fichier en cours d'écriture ou abîmé
+                    self.nets[f] = net
+            except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as e:
+                # fichier en cours d'écriture ou abîmé : on garde la version déjà chargée
                 log.warning("table illisible %s : %s", f, e)
 
     def best(self, items, min_items, min_share):
@@ -304,35 +323,59 @@ class Follower:
                 pass
         self.ids = itertools.count(1)
         self.pending: dict[str, asyncio.Future] = {}
+        self.partial: dict[str, list] = {}   # réponses en plusieurs morceaux, en attente de la fin
+        self.ws = None
+        self.tasks: set[asyncio.Task] = set()
+        self.retries: dict[str, asyncio.Task] = {}   # queue_id → nouvel essai prévu
         self.panel_player = (os.environ.get("PANEL_PLAYER") or "").replace("null", "")   # bashio : « null » si vide
-        self.state = {}   # queue_id → {"item": queue_item_id traité, "items_key": signature de la file, "routed": bool}
+        # queue_id → {"item": queue_item_id traité, "trying": celui qu'on traite, "tries": essais ratés pour lui,
+        #             "items_key": signature de la file, "routed": bool, …}
+        self.state = {}
         self.waves: dict[str, list] = {}   # uri → enveloppe RMS (panneau), 30 au plus
-        self.jumps: list = []              # appuis « autre style » récents : [(heure, style quitté)]
+        self.jumps: list = []              # appuis « autre style » récents : [(heure, nom du style quitté)]
+
+    def spawn(self, coro) -> asyncio.Task:
+        """Une tâche de fond, gardée en référence jusqu'à sa fin (asyncio n'en garde pas)."""
+        task = asyncio.create_task(coro)
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        return task
 
     async def call(self, command, **args):
+        if self.ws is None:
+            raise ConnectionError(f"{command} : Music Assistant injoignable")
         mid = str(next(self.ids))
-        fut = asyncio.get_running_loop().create_future()
-        self.pending[mid] = fut
-        await self.ws.send(json.dumps({"message_id": mid, "command": command, "args": args}))
-        return await asyncio.wait_for(fut, 30)
+        fut = self.pending[mid] = asyncio.get_running_loop().create_future()
+        try:
+            await self.ws.send(json.dumps({"message_id": mid, "command": command, "args": args}))
+            return await asyncio.wait_for(fut, CALL_TIMEOUT)
+        except asyncio.TimeoutError:
+            raise asyncio.TimeoutError(f"{command} : pas de réponse en {CALL_TIMEOUT} s") from None
+        finally:   # une réponse qui arriverait plus tard n'est plus attendue : reader() l'ignore
+            self.pending.pop(mid, None)
+            self.partial.pop(mid, None)
 
     async def reader(self):
-        acc = defaultdict(list)
-        async for raw in self.ws:
-            msg = json.loads(raw)
-            mid = msg.get("message_id")
-            if mid in self.pending:
-                if msg.get("partial"):
-                    acc[mid].extend(msg.get("result") or [])
-                    continue
-                fut = self.pending.pop(mid)
-                if "error_code" in msg:
-                    fut.set_exception(RuntimeError(msg.get("details") or msg))
-                else:
-                    res = msg.get("result")
-                    fut.set_result(acc.pop(mid) + res if mid in acc and isinstance(res, list) else res)
-            elif msg.get("event") == "queue_updated":
-                asyncio.create_task(self.on_queue(msg.get("data") or {}))
+        try:
+            async for raw in self.ws:
+                msg = json.loads(raw)
+                mid = msg.get("message_id")
+                fut = self.pending.get(mid)
+                if fut is not None and not fut.done():
+                    if msg.get("partial"):
+                        self.partial.setdefault(mid, []).extend(msg.get("result") or [])
+                    elif "error_code" in msg:
+                        fut.set_exception(RuntimeError(msg.get("details") or msg))
+                    else:
+                        res = msg.get("result")
+                        fut.set_result(self.partial[mid] + res if mid in self.partial and isinstance(res, list) else res)
+                elif msg.get("event") == "queue_updated":
+                    self.spawn(self.on_queue(msg.get("data") or {}))
+        finally:   # connexion finie : ceux qui attendent une réponse le savent tout de suite
+            self.ws = None
+            for fut in self.pending.values():
+                if not fut.done():
+                    fut.set_exception(ConnectionError("connexion perdue"))
 
     def wanted(self, q):
         return not self.queues or q["queue_id"] in self.queues or q.get("display_name") in self.queues
@@ -349,47 +392,109 @@ class Follower:
                 try:
                     await self.handle(q)
                 except Exception as e:  # une erreur sur un événement ne doit pas arrêter le suiveur
-                    log.warning("file %s : %s", q.get("display_name"), e)
+                    log.warning("file %s : %s", q.get("display_name"), e or e.__class__.__name__)
+                    self.retry_later(q["queue_id"])
                 q = self.latest.pop(q["queue_id"], None)
 
-    async def set_crossfade(self, q, on: bool):
-        """Fondu enchaîné seulement sur les playlists cartographiées (si --manage-crossfade)."""
-        if not self.manage_cf or bool(q.get("crossfade_enabled")) == on:
+    def retry_later(self, qid):
+        """Les suivants du morceau en cours n'ont pas pu être placés : nouvel essai un peu plus tard, RETRIES fois au plus."""
+        st = self.state.get(qid)
+        if st is None or qid in self.retries or self.ws is None:   # déconnecté : tout est repris à la reconnexion
             return
+        if st["tries"] >= len(RETRIES):
+            log.warning("file %s : abandon pour ce morceau après %d nouveaux essais", qid, st["tries"])
+            st["item"], st["chosen"] = st["trying"], None
+            return
+        delay = RETRIES[st["tries"]]
+        st["tries"] += 1
+        self.retries[qid] = self.spawn(self.retry(qid, delay))
+
+    async def retry(self, qid, delay):
+        await asyncio.sleep(delay)
+        del self.retries[qid]
+        try:       # l'état de la file, relu : celui de l'événement a vieilli
+            q = next((q for q in await self.call("player_queues/all") if q["queue_id"] == qid), None)
+        except Exception as e:
+            log.warning("file %s : %s", qid, e or e.__class__.__name__)
+            self.retry_later(qid)
+            return
+        if q is not None:
+            await self.on_queue(q)
+
+    def refresh(self):
+        """Relit les tables, et traduit dans la nouvelle version d'une table les indices gardés dans l'ancienne.
+
+        Sans attente (await) : personne ne voit un état à moitié traduit."""
+        before = dict(self.tables.nets)
+        self.tables.reload()
+        now = self.tables.nets
+        moved = {id(net): (net, now.get(f)) for f, net in before.items() if now.get(f) is not net}
+        if not moved:
+            return
+        for st in self.state.values():
+            old, new = moved.get(id(st.get("history_net")), (None, None))
+            if old is not None:
+                st["history"] = new.translate(old, st.get("history") or []) if new else []
+                st["history_net"] = new
+            old, new = moved.get(id(st.get("net")), (None, None))
+            if old is not None:
+                chosen = new.translate(old, st.get("chosen") or []) if new else []
+                st["chosen"] = chosen if chosen and len(chosen) == len(st["chosen"]) else None
+                st["net"] = new
+                if new is None:            # table retirée : la file sera jugée à neuf au prochain morceau
+                    st["routed"], st["items_key"] = False, None
+
+    async def set_crossfade(self, q, on: bool) -> bool:
+        """Fondu enchaîné seulement sur les playlists cartographiées (si --manage-crossfade) ; dit s'il vient
+        d'être allumé en pleine lecture (le flux en cours est alors à relancer, voir restart_stream)."""
+        if not self.manage_cf or bool(q.get("crossfade_enabled")) == on:
+            return False
         if not on and q["queue_id"] not in self.cf_by_us:
-            return                 # allumé par quelqu'un d'autre : on n'y touche pas
+            return False           # allumé par quelqu'un d'autre : on n'y touche pas
         if self.dry:
             log.info("[simulation] %s : fondu %s", q.get("display_name"), "activé" if on else "coupé")
-            return
+            return False
         await self.call("player_queues/crossfade", queue_id=q["queue_id"], crossfade_enabled=on)
         (self.cf_by_us.add if on else self.cf_by_us.discard)(q["queue_id"])
         if self.state_file:
             with open(self.state_file, "w") as f:
                 json.dump({"crossfade_by_us": sorted(self.cf_by_us)}, f)
         log.info("%s : fondu %s", q.get("display_name"), "activé" if on else "coupé")
-        if on and q.get("state") == "playing":
-            # Music Assistant lit le réglage du fondu au début de chaque morceau : un morceau parti fondu
-            # coupé (lancé depuis le Portal, Music Assistant ou Home Assistant juste avant que le suiveur
-            # n'allume le fondu) ne retient pas sa fin et ne se mixe pas dans le suivant. Au tout début du
-            # morceau, on relance donc le flux à la même position (un accroc d'une fraction de seconde).
-            # Le 21 décembre, les deux enchaînements secs de la soirée venaient de là.
-            elapsed = float(q.get("elapsed_time") or 0)
-            if q.get("elapsed_time_last_updated"):
-                elapsed += max(0.0, time.time() - float(q["elapsed_time_last_updated"]))
-            if elapsed < 30:
-                await self.call("player_queues/seek", queue_id=q["queue_id"], position=max(0, int(round(elapsed))))
-                log.info("%s : flux relancé à %d s pour que le fondu s'applique dès le premier enchaînement",
-                         q.get("display_name"), int(round(elapsed)))
+        return on and q.get("state") == "playing"
+
+    async def restart_stream(self, q):
+        """Relance le flux à la même position, pour que le fondu tout juste allumé vaille dès ce morceau.
+
+        Music Assistant lit le réglage du fondu au début de chaque morceau : un morceau parti fondu coupé (lancé
+        depuis une autre application juste avant que le suiveur n'allume le fondu) ne retient pas sa fin et ne se
+        mixe pas dans le suivant. Au tout début du morceau, on relance donc le flux (un accroc d'une fraction de
+        seconde). Le 21 décembre, les deux enchaînements secs de la soirée venaient de là.
+
+        Toujours après avoir placé les suivants : un flux qui repart transmet aussitôt le suivant au lecteur."""
+        latest = self.latest.get(q["queue_id"]) or q    # un événement plus récent attend peut-être son tour
+        item = lambda x: (x.get("current_item") or {}).get("queue_item_id")
+        if item(latest) != item(q) or latest.get("state") != "playing":
+            return
+        elapsed = float(latest.get("elapsed_time") or 0)
+        if latest.get("elapsed_time_last_updated"):
+            elapsed += max(0.0, time.time() - float(latest["elapsed_time_last_updated"]))
+        if elapsed < 30:
+            await self.call("player_queues/seek", queue_id=q["queue_id"], position=max(0, int(round(elapsed))))
+            log.info("%s : flux relancé à %d s pour que le fondu s'applique dès le premier enchaînement",
+                     q.get("display_name"), int(round(elapsed)))
 
     async def handle(self, q):
         qid = q["queue_id"]
         cur_item = q.get("current_item") or {}
         media = cur_item.get("media_item") or {}
-        st = self.state.setdefault(qid, {"item": None, "items_key": None, "routed": False, "net": None,
-                                         "chosen": None, "fixes": 0})
+        st = self.state.setdefault(qid, {"item": None, "trying": None, "tries": 0, "items_key": None, "routed": False,
+                                         "net": None, "chosen": None, "fixes": 0, "restart": None})
         if not media:
             return
-        if cur_item.get("queue_item_id") == st["item"]:
+        item = cur_item.get("queue_item_id")
+        if item == st["trying"] and qid in self.retries:
+            return      # un nouvel essai est prévu : ne pas insister à chaque événement (nos essais en provoquent)
+        if item == st["item"]:
             # morceau déjà traité ; mais si la file a été rebrassée après coup (shuffle_set juste après
             # le lancement, par exemple), le suivant choisi n'est plus en place : on le remet, 3 fois au plus
             net, chosen = st.get("net"), st.get("chosen")
@@ -407,9 +512,12 @@ class Follower:
                 st["fixes"] = st.get("fixes", 0) + 1
                 log.info("%s : file modifiée, suivant remis en place", q.get("display_name"))
             return
-        st["item"] = cur_item.get("queue_item_id")
+        if item != st["trying"]:
+            st["trying"], st["tries"], st["restart"] = item, 0, None
+            if qid in self.retries:            # l'essai prévu était pour le morceau d'avant
+                self.retries.pop(qid).cancel()
         st["chosen"], st["fixes"] = None, 0
-        self.tables.reload()
+        self.refresh()
         items = await self.call("player_queues/items", queue_id=qid, limit=10000, offset=0) or []
         key = (len(items), items[0]["queue_item_id"] if items else None)
         # même file (même premier élément) qui a juste grandi, et le morceau en cours est sur la carte suivie :
@@ -437,10 +545,34 @@ class Follower:
             st["net"] = net = self.tables.owner(media)
             st["routed"] = True
             log.info("%s : morceau de « %s » lancé dans la file, la route repart de lui", q.get("display_name"), net.playlist)
+        # trois étapes : le fondu, les suivants, puis le flux relancé si le fondu vient d'être allumé. Un échec
+        # du fondu n'empêche pas de placer les suivants ; le morceau n'est « traité » que si tout a réussi.
+        failed, placed = None, False
         if not (media.get("uri") or "").startswith("builtin://"):
             # un son système ou une annonce (builtin://…) n'est qu'une interruption : le fondu reste tel quel,
             # sinon la playlist relancée juste après s'ouvrirait fondu coupé
-            await self.set_crossfade(q, st["routed"])
+            try:
+                if await self.set_crossfade(q, st["routed"]):
+                    st["restart"] = item
+            except Exception as e:
+                failed = e
+        try:
+            await self.place_next(q, st, item, media, items)
+            placed = True
+        except Exception as e:
+            failed = failed or e
+        # sans les bons suivants en place, relancer le flux transmettrait l'ancien suivant : on attend l'essai
+        # d'après, sauf si c'était le dernier
+        if st["restart"] == item and (placed or st["tries"] >= len(RETRIES)):
+            await self.restart_stream(q)
+            st["restart"] = None
+        if failed:
+            raise failed
+        st["item"] = item
+
+    async def place_next(self, q, st, item, media, items):
+        """Choisit les deux suivants du morceau en cours et les met en place, si sa file est cartographiée."""
+        net = st.get("net")                    # relu ici : la table a pu être repoussée pendant une attente
         cur = net.find(media) if net else None
         if not st["routed"] or cur is None:
             return                             # autre playlist, radio, réveil… : on ne touche à rien
@@ -455,7 +587,7 @@ class Follower:
             return
         # déjà joué = ce qui précède le morceau en cours dans la file : survit aux redémarrages,
         # et « précédent » retombe sur un morceau joué dont on choisit un autre voisin
-        ci = next((i for i, it in enumerate(items) if it["queue_item_id"] == st["item"]), q.get("current_index") or 0)
+        ci = next((i for i, it in enumerate(items) if it["queue_item_id"] == item), q.get("current_index") or 0)
         played = {net.find(it.get("media_item") or {}) for it in items[:ci + 1]} - {None}
         played.add(cur)
         # le suivant déjà en file, s'il est un voisin libre, est notre choix d'avance du tour précédent
@@ -531,21 +663,29 @@ class Follower:
 
     # ---- panneau (carte dans Home Assistant) -------------------------------------------------
     def connected(self) -> bool:
-        return getattr(self, "ws", None) is not None and self.ws.state.name == "OPEN"
+        return self.ws is not None and self.ws.state.name == "OPEN"
+
+    def net_of(self, q):
+        """La table du morceau en cours : celle que suit la file, sinon la plus grande qui le contient, ou None."""
+        media = (q.get("current_item") or {}).get("media_item") or {}
+        st = self.state.get(q["queue_id"]) or {}
+        if st.get("routed") and st.get("net") and st["net"].find(media) is not None:
+            return st["net"]
+        return self.tables.owner(media) if media else None
 
     async def panel_state(self) -> dict:
         """Ce qui joue sur chaque lecteur, et le tracé de la file sur la carte de ce morceau."""
+        queues = [q for q in await self.call("player_queues/all") if q.get("available", True) and self.wanted(q)]
+        self.refresh()
+        listed = {q["queue_id"]: await self.call("player_queues/items", queue_id=q["queue_id"], limit=10000, offset=0) or []
+                  for q in queues if self.net_of(q) is not None}
+        # plus d'attente à partir d'ici : tous les indices de la réponse viennent de la même version des tables
         out = []
-        self.tables.reload()
-        for q in await self.call("player_queues/all"):
-            if not q.get("available", True) or not self.wanted(q):
-                continue
+        for q in queues:
             cur_item = q.get("current_item") or {}
             media = cur_item.get("media_item") or {}
             st = self.state.get(q["queue_id"]) or {}
-            net = st.get("net") if st.get("routed") and st.get("net") and st["net"].find(media) is not None else None
-            if net is None and media:
-                net = self.tables.owner(media)
+            net = self.net_of(q)
             # position de lecture, ramenée à maintenant (Music Assistant ne la pousse que de temps en temps)
             elapsed = float(q.get("elapsed_time") or 0)
             if q.get("state") == "playing" and q.get("elapsed_time_last_updated"):
@@ -556,7 +696,7 @@ class Follower:
                  "elapsed": round(elapsed, 2), "duration": cur_item.get("duration") or media.get("duration"),
                  "table": None}
             if net is not None and media:
-                items = await self.call("player_queues/items", queue_id=q["queue_id"], limit=10000, offset=0) or []
+                items = listed.get(q["queue_id"]) or []
                 ci = next((i for i, it in enumerate(items) if it["queue_item_id"] == cur_item.get("queue_item_id")),
                           q.get("current_index") or 0)
                 cur = net.find(media)
@@ -577,13 +717,18 @@ class Follower:
                          cycle=net.tonight() if net.cycles else None)   # indice dans table.roads
             out.append(e)
         out.sort(key=lambda e: (e["state"] != "playing", e["table"] is None))
-        tables = [{"id": n.id, "playlist": n.playlist, "n": len(n.uris), "cycle": n.tonight() if n.cycles else None}
+        tables = [{"id": n.id, "version": n.version, "playlist": n.playlist, "n": len(n.uris), "cycle": n.tonight() if n.cycles else None}
                   for n in sorted(self.tables.nets.values(), key=lambda n: -len(n.uris))]
         return {"now": time.time(), "queues": out, "tables": tables}
 
-    async def panel_play(self, table_id: str, index: int, queue_id: str | None) -> dict:
-        """« Jouer ce morceau » : lire maintenant dans la file du lecteur (le suiveur repart de lui)."""
+    async def panel_play(self, table_id: str, index: int, queue_id: str | None, version: str | None = None) -> dict:
+        """« Jouer ce morceau » : lire maintenant dans la file du lecteur (le suiveur repart de lui).
+
+        `version` : celle de la table où la page a pris `index` ; sur une autre, ce serait un autre morceau."""
+        self.refresh()
         net = self.tables.by_id(table_id)
+        if net is not None and version and version != net.version:
+            raise ValueError("la carte vient de changer, elle se recharge")
         if net is None or not 0 <= index < len(net.uris):
             raise ValueError("morceau inconnu")
         q = await self.pick_queue(queue_id)
@@ -623,15 +768,13 @@ class Follower:
         return {"ok": True, "queue": q.get("display_name"), "dry_run": self.dry, "index": index}
 
     async def other_style(self, queue_id: str | None = None) -> dict:
-        """Bouton « autre style » (molette du salon, ou POST api/other-style) : quitter le style en cours pour le
+        """Bouton « autre style » (MQTT, ou POST api/other-style) : quitter le style en cours pour le
         morceau voisin au cœur d'un autre style, et la route repart de lui. Seulement si le lecteur joue une
         playlist cartographiée : ailleurs (radio, réveil), le bouton ne fait rien."""
         q = await self.pick_queue(queue_id)
         media = (q.get("current_item") or {}).get("media_item") or {}
         st = self.state.get(q["queue_id"]) or {}
-        net = st.get("net") if st.get("routed") and st.get("net") and st["net"].find(media) is not None else None
-        if net is None and media:
-            net = self.tables.owner(media)
+        net = self.net_of(q)
         if net is None or q.get("state") != "playing":
             log.info("autre style : %s ne joue pas une playlist cartographiée, rien à faire", q.get("display_name"))
             return {"ok": False, "error": "rien de cartographié en lecture"}
@@ -640,14 +783,15 @@ class Follower:
         self.jumps = [(t, s) for t, s in self.jumps if now - t < 1800]   # styles quittés depuis 30 min
         played = set(st.get("history") or []) if st.get("history_net") is net else set()
         played.add(cur)
-        if net.cores is None:          # calcul de quelques secondes sur le Green : hors de la boucle
+        if net.cores is None:          # calcul de quelques secondes sur une petite machine : hors de la boucle
             await asyncio.to_thread(net.core)
-        v = net.other_style(cur, played, {s for _, s in self.jumps})
+        name = lambda i: net.styles[net.style[i]] if net.style[i] < len(net.styles) else "Autres"
+        left = {s for _, s in self.jumps}
+        v = net.other_style(cur, played, {net.style[i] for i in range(len(net.style)) if name(i) in left})
         if v is None:
             log.info("autre style : aucun morceau d'un autre style disponible")
             return {"ok": False, "error": "aucun morceau d'un autre style"}
-        self.jumps.append((now, net.style[cur]))
-        name = lambda i: net.styles[net.style[i]] if net.style[i] < len(net.styles) else "Autres"
+        self.jumps.append((now, name(cur)))
         log.info("autre style : %s → %s", name(cur), name(v))
         return await self.start_from(q, net, v, "autre style")
 
@@ -667,34 +811,40 @@ class Follower:
 
     async def run(self):
         while True:
+            reader = None
             try:
                 async with connect(self.url, max_size=None) as ws:
-                    self.ws = ws
                     await ws.recv()                                    # message d'accueil du serveur
-                    reader = asyncio.create_task(self.reader())
+                    self.ws = ws
+                    reader = self.spawn(self.reader())
+                    for task in self.retries.values():      # tout est repris à neuf ci-dessous
+                        task.cancel()
+                    self.retries.clear()
+                    for st in self.state.values():
+                        st["tries"] = 0
                     await self.call("auth", token=self.token)
                     log.info("connecté à %s%s", self.url, " (simulation)" if self.dry else "")
                     for net in self.tables.nets.values():   # cœurs de style d'avance : l'appui sur le bouton répond aussitôt
                         if net.cores is None:
-                            asyncio.create_task(asyncio.to_thread(net.core))
+                            self.spawn(asyncio.to_thread(net.core))
                     for q in await self.call("player_queues/all"):
                         await self.on_queue(q)
                     await reader
             except Exception as e:
-                log.warning("connexion perdue (%s), nouvel essai dans 10 s", e)
+                log.warning("connexion perdue (%s), nouvel essai dans %d s", e or e.__class__.__name__, RECONNECT)
+            if reader is not None:
+                reader.cancel()
+                await asyncio.gather(reader, return_exceptions=True)
             self.ws = None
-            for fut in self.pending.values():
-                fut.cancel()
-            self.pending.clear()
-            await asyncio.sleep(10)
+            await asyncio.sleep(RECONNECT)
 
 
 class Button:
-    """Bouton physique « autre style » par MQTT (molette du salon, via Zigbee2MQTT) : client MQTT 3.1.1 minimal,
+    """Bouton physique « autre style » par MQTT (par exemple via Zigbee2MQTT) : client MQTT 3.1.1 minimal,
     abonné à un sujet en QoS 0 ; chaque message égal à `payload` déclenche Follower.other_style.
     Sur le Hue Tap Dial, réagir à `button_4_press_release` et non à `button_4_press` : un appui long émet
     aussi `button_4_press` (au contact), puis `button_4_hold` et `button_4_hold_release` ; seul un appui
-    court finit par `press_release` (l'appui long du bouton 4 garde « Tout éteint », extension Z2M).
+    court finit par `press_release` (l'appui long reste libre pour autre chose).
 
     Sans bibliothèque (le suiveur n'a que websockets) : CONNECT, SUBSCRIBE, PINGREQ et lecture des PUBLISH.
     Identifiants du broker : service mqtt de Home Assistant (bashio, voir run.sh), jamais écrits dans la config."""
@@ -762,7 +912,7 @@ class Button:
                             continue
                         self.last = now
                         log.info("bouton « autre style » appuyé")
-                        asyncio.create_task(self.press())
+                        self.f.spawn(self.press())
                 finally:
                     pinger.cancel()
                     w.close()
@@ -834,17 +984,19 @@ class Panel:
             if method == "GET" and api == "state":
                 return as_json(await self.f.panel_state())
             if method == "GET" and api == "table":
+                self.f.refresh()
                 net = self.f.tables.by_id((qs.get("id") or [""])[0])
                 if net is None:
                     return as_json({"error": "table inconnue"}, 404)
-                return 200, self.TYPES[".json"], Path(net.path).read_bytes()
+                return as_json(dict(json.loads(net.raw), version=net.version))
             if method == "GET" and api == "wave":
                 return as_json(await self.f.panel_wave((qs.get("table") or [""])[0], int((qs.get("index") or ["-1"])[0])))
             if method == "POST" and api == "other-style":
                 return as_json(await self.f.other_style(json.loads(body or b"{}").get("queue_id")))
             if method == "POST" and api == "play":
                 a = json.loads(body or b"{}")
-                return as_json(await self.f.panel_play(str(a.get("table")), int(a.get("index", -1)), a.get("queue_id")))
+                return as_json(await self.f.panel_play(str(a.get("table")), int(a.get("index", -1)), a.get("queue_id"),
+                                                       a.get("version")))
         except (ValueError, KeyError, RuntimeError, asyncio.TimeoutError) as e:
             return as_json({"error": str(e) or e.__class__.__name__}, 400)
         return as_json({"error": "inconnu"}, 404)

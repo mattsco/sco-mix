@@ -20,6 +20,26 @@ Les tables sont relues dès qu'elles changent (ou qu'une nouvelle apparaît) : u
 `sco-mix routes && sco-mix push` suffit, sans redémarrer l'add-on. Pour chaque file, le suiveur prend la
 table qui en couvre au moins `min_share` (95 %).
 
+Bouton « autre style » : `button_topic` est vide par défaut (pas de bouton). Y mettre le sujet MQTT de la
+télécommande, et dans `button_payload` le message d'un appui. Jusqu'à la 0.5.3, un sujet était inscrit par
+défaut : qui s'en servait sans l'avoir écrit dans ses options doit le saisir après la mise à jour.
+
+## Pannes et tables repoussées (0.5.4)
+
+- **Une commande échoue** (refusée, ou sans réponse en 30 s) : le morceau n'est tenu pour traité qu'une fois
+  ses deux suivants en place. Le suiveur réessaie après 1, 5 puis 20 s, avec l'état de la file relu, puis
+  abandonne pour ce morceau. Une réponse en retard est ignorée, la connexion reste ouverte.
+- **Fondu allumé en cours de lecture** : les suivants sont placés avant de relancer le flux, qui transmet
+  aussitôt le suivant de la file au lecteur.
+- **Table repoussée pendant la soirée** : les morceaux joués et les suivants choisis sont traduits par nom de
+  fichier dans la nouvelle table. `api/state` et `api/table` donnent sa `version` ; la galaxie et la carte
+  rechargent la leur quand elle change, et « Jouer maintenant » refuse un indice pris sur l'ancienne.
+- **Table 3D** : « le plus proche non joué » se mesure sur la carte 3D, comme dans `sco-mix simulate`.
+
+Tests, contre un faux Music Assistant (`tests/fake_ma.py`), sans installer le reste du projet :
+
+    uv run --no-project --with pytest --with "websockets>=13" pytest follower/tests
+
 ## Un grand cycle par soirée (0.3.3)
 
 `sco-mix routes` ne découpe plus un arbre en routes : il calcule un cycle hamiltonien par tous les
