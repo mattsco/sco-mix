@@ -106,8 +106,12 @@ s'arrête devant la planète, puis la caméra reprend son orbite.
 (10 … 4 « mix vers <suivant> », 3 … 1 « allumage » : la caméra tremble, la planète visée s'allume), puis
 « décollage » quand le vaisseau part. Début du mix estimé : durée du morceau en cours moins la durée du
 mix suivant (même estimation que le vol) ; si Smart Fades part plus tôt, le décollage coupe le décompte.
+**Se repérer** : le nom de chaque style flotte au cœur de sa nébuleuse, là où ses astres sont le plus serrés,
+et celui du morceau suivant (« ensuite ») à côté de son astre. Les noms s'écartent les uns des autres,
+s'effacent au bord et pendant le vol (`?labels=0` : sans noms). Au milieu du morceau, le plan large montre la
+galaxie presque entière ; le fil du cycle prend la couleur des astres qu'il relie.
 Battement au tempo du morceau, lumière selon l'énergie réelle du son (même enveloppe que la carte),
-rémanence par feedback WebGL. Seul texte : le titre en cours, toujours affiché en bas à gauche ; pendant
+rémanence par feedback WebGL. Autre texte : le titre en cours, toujours affiché en bas à gauche ; pendant
 le mix, les deux tempos et le morceau d'où l'on vient (`?title=fade` : le titre s'efface après quelques
 secondes, comme avant 0.4.1). On peut **dézoomer** : pincer (ou la molette) éloigne ou rapproche la caméra,
 jusqu'à 6 fois plus loin que le cadrage automatique, réglage gardé d'une visite à l'autre ; double
@@ -117,4 +121,6 @@ Positions : la clé `xyz` d'une table 3D (`sco-mix routes --dims 3`) ; sinon, pr
 de `xy` (relief de bruit doux, légère strate par style). WebGL 1, sans bibliothèque ; sans WebGL, un
 message renvoie vers la carte. Adresse : `?demo` (ou `?demo=90`, secondes par morceau) parcourt le cycle
 comme si la soirée jouait, sans son ; `?q=0.7` rend en plus basse définition pour un appareil faible ;
+l'image prend la définition de l'écran (2 pixels par pixel CSS au plus) et descend d'un cran toute seule si
+l'appareil ne suit pas, réglage retenu (`?dpr=1` la fixe) ;
 `?fps=` (30 par défaut) ; `?title=0` sans titre, `?title=fade` titre fugace ; `?debug` affiche images/s et expose `galaxyBench(n)`.
