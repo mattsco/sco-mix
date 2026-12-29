@@ -733,7 +733,7 @@ canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; touch-a
   }
   function playTrack(i, btn) {
     btn.disabled = true; btn.textContent = "Lancement…";
-    api("play", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ table: tableId, index: i }) })
+    api("play", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ table: tableId, index: i, version: table.version }) })
       .then(function (r) { toast((r.dry_run ? "Simulation : " : "Lancé sur ") + r.queue); showCard(null); setTimeout(poll, 1500); })
       .catch(function (e) { toast("Échec : " + e.message); btn.disabled = false; btn.textContent = "▶ Jouer maintenant"; });
   }
@@ -752,7 +752,13 @@ canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; touch-a
   }
 
   // ---- données ----------------------------------------------------------------------------------
+  var loading = false;
+  // la table affichée a été repoussée (même id, autre version) : ses indices ne sont plus ceux du suiveur
+  function outdated(s) {
+    return !!table && s.tables.some(function (t) { return t.id === tableId && t.version && t.version !== table.version; });
+  }
   function loadTable(id) {
+    loading = true;
     return api("table?id=" + encodeURIComponent(id)).then(function (t) {
       if (!t.view) throw new Error("table sans données d'affichage : relancer « sco-mix routes » puis « push »");
       message("Tracé de la carte…");
@@ -765,29 +771,36 @@ canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; touch-a
         var t1 = Date.now();
         terr = buildTerrain();
         if (window.console) console.info("carte tracée : fond " + (t1 - t0) + " ms, territoires " + (Date.now() - t1) + " ms");
-        renderTables(); renderLegend(); fit(); loadWave(); message(""); again = true;
+        renderTables(); renderLegend(); fit(); loadWave(); message(""); again = true; loading = false;
         ok();
       }, 30); });
-    }).catch(function (e) { message("Carte illisible : " + e.message); });
+    }).catch(function (e) { loading = false; message("Carte illisible : " + e.message); });
   }
   function poll() {
     if (document.hidden) return;
     api("state").then(function (s) {
-      tables = s.tables;
-      var was = (playing() ? live.current + "/" + live.next : "") + "/" + tonightCycle();
-      live = s.queues.filter(function (q) { return q.table; })[0] || null; liveAt = Date.now();
-      if (DEMO && live) {   // ?demo : anime le morceau en cours comme s'il jouait, depuis le début du mix (rien ne sort du WiiM)
-        live.state = "playing"; live.elapsed = ((Date.now() - DEMO) / 1000) % (live.duration || 300);
-      }
-      if (!tableId && tables.length) return loadTable(live ? live.table : tables[0].id).then(function () { renderNow(s.queues[0]); });
-      renderTables(); loadWave(); again = true;
-      if ((playing() ? live.current + "/" + live.next : "") + "/" + tonightCycle() !== was) dirty = true;   // étiquettes réservées pour la couche vivante
-      var cur = playing() ? live.current : null;
-      // le morceau a changé, la carte est zoomée et personne n'y touche depuis 20 s : on le suit
-      if (cur !== null && lastCurrent !== null && cur !== lastCurrent && view.s > view.fit * 1.3 && Date.now() - lastTouch > 20000) centerOn(cur);
-      lastCurrent = cur;
-      renderNow(s.queues[0]); if (table) message("");
+      if (!outdated(s)) return apply(s);
+      if (loading) return;
+      // recharger d'abord, appliquer l'état ensuite : jamais les indices de l'une sur les positions de l'autre
+      live = null; lastCurrent = null;
+      return loadTable(tableId).then(function () { if (!outdated(s)) return apply(s); });
     }).catch(function (e) { if (!table) message("Suiveur injoignable : " + e.message); });
+  }
+  function apply(s) {
+    tables = s.tables;
+    var was = (playing() ? live.current + "/" + live.next : "") + "/" + tonightCycle();
+    live = s.queues.filter(function (q) { return q.table; })[0] || null; liveAt = Date.now();
+    if (DEMO && live) {   // ?demo : anime le morceau en cours comme s'il jouait, depuis le début du mix (sans son)
+      live.state = "playing"; live.elapsed = ((Date.now() - DEMO) / 1000) % (live.duration || 300);
+    }
+    if (!tableId && tables.length) return loadTable(live ? live.table : tables[0].id).then(function () { renderNow(s.queues[0]); });
+    renderTables(); loadWave(); again = true;
+    if ((playing() ? live.current + "/" + live.next : "") + "/" + tonightCycle() !== was) dirty = true;   // étiquettes réservées pour la couche vivante
+    var cur = playing() ? live.current : null;
+    // le morceau a changé, la carte est zoomée et personne n'y touche depuis 20 s : on le suit
+    if (cur !== null && lastCurrent !== null && cur !== lastCurrent && view.s > view.fit * 1.3 && Date.now() - lastTouch > 20000) centerOn(cur);
+    lastCurrent = cur;
+    renderNow(s.queues[0]); if (table) message("");
   }
 
   // ---- gestes : glisser, pincer, toucher un point ------------------------------------------------
