@@ -18,8 +18,15 @@
   - silence de fin de plus de 3 s : ramené à 1 s ; silence de début de plus de 2 s : ramené à 0,3 s ;
   - plus de 48 kHz : rééchantillonné en 44,1 kHz (FLAC seulement) ;
   - extension fausse (de l'AAC dans un .mp3) : remuxé en .m4a sans réencodage.
-Les FLAC sont réencodés en FLAC (sans perte) ; les MP3 et AAC sont coupés à la trame près, sans réencodage.
-Tags et pochette sont recopiés du fichier d'origine. Chaque fichier modifié est d'abord copié dans --backup.
+Les FLAC sont réencodés en FLAC (sans perte) ; les MP3 et AAC sont coupés à la trame près, sans réencodage
+(OGG et Opus : à la page près, il peut rester jusqu'à une seconde de silence de plus au début).
+Tags et pochette sont recopiés du fichier d'origine. Chaque fichier modifié est d'abord copié dans --backup, sans
+jamais y écraser une copie différente (elle est alors numérotée : « titre (2).mp3 »).
+
+Rien n'est coupé sur la foi du seul rapport : les silences de chaque fichier à corriger sont mesurés de nouveau, donc
+reprendre deux fois le même --report ne coupe qu'une fois. Le fichier corrigé est relu avant de prendre la place de
+l'original ; s'il a perdu du son, si son .m4a existe déjà ou si une étape échoue, l'original reste tel quel, les autres
+fichiers sont traités, et la commande finit en erreur avec la liste des fichiers laissés de côté.
 
 Le volume n'est pas touché : Music Assistant normalise lui-même la sonie à la lecture (réglage « volume
 normalization » de chaque lecteur), sans abîmer les fichiers. L'audit signale seulement les écarts forts et les
@@ -29,7 +36,9 @@ Après un nettoyage, les analyses Smart Fades des fichiers modifiés sont à ref
 """
 import concurrent.futures as cf
 import csv
+import filecmp
 import json
+import os
 import re
 import shutil
 import statistics
@@ -50,6 +59,8 @@ LOUD_DEV = 4.0          # écart à la médiane du dossier, en LU
 CLIP_PCT = 0.5          # part d'échantillons écrêtés (3 de suite à pleine échelle) au-delà de laquelle on le signale
 FAKE_LOSSLESS_HZ = 17500  # FLAC coupé plus bas : vient d'un MP3/AAC (entre 17,5 et 19 kHz, certains masters le sont aussi)
 TP_MAX = 2.0            # crête vraie signalée au-delà (dBTP) ; les fichiers compressés dépassent souvent 0
+SOUND_TOL = 0.5         # écart de durée du son (hors silences) admis entre l'original et le fichier corrigé, en s
+MP4_EXTS = {".m4a", ".mp4"}
 CODEC_EXT = {"flac": ".flac", "mp3": ".mp3", "aac": ".m4a", "alac": ".m4a", "vorbis": ".ogg", "opus": ".opus"}
 
 
@@ -83,6 +94,15 @@ def frames_db(x, sr, hop=0.05):
         return np.array([-120.0]), hop
     rms = np.sqrt(np.mean(x[: m * n].reshape(m, n, 2) ** 2, axis=(1, 2)) + 1e-12)
     return 20 * np.log10(rms), hop
+
+
+def silences(x, sr):
+    """(niveaux par bloc, pas, blocs audibles, silence au début, silence à la fin) ; silences à None si rien ne s'entend"""
+    db, hop = frames_db(x, sr)
+    loud = np.where(db > SIL_DB)[0]
+    if len(loud) == 0:
+        return db, hop, loud, None, None
+    return db, hop, loud, round(loud[0] * hop, 2), round(len(x) / sr - (loud[-1] + 1) * hop, 2)
 
 
 def cutoff_hz(x, sr):
@@ -172,13 +192,11 @@ def audit_one(path):
         r["problems"].append("décodage vide")
         return r
     dur = len(x) / sr0
-    db, hop = frames_db(x, sr0)
-    loud = np.where(db > SIL_DB)[0]
-    if len(loud) == 0:
+    db, hop, loud, head, tail = silences(x, sr0)
+    if head is None:
         r["problems"].append("entièrement silencieux")
         return r
-    r["head_silence"] = round(loud[0] * hop, 2)
-    r["tail_silence"] = round(dur - (loud[-1] + 1) * hop, 2)
+    r["head_silence"], r["tail_silence"] = head, tail
     if r["head_silence"] > HEAD_MAX:
         r["problems"].append(f"silence au début {r['head_silence']:.1f} s")
     if r["tail_silence"] > TAIL_MAX:
@@ -302,7 +320,7 @@ def plan_fix(r):
     """ce que clean ferait pour ce fichier : liste d'actions"""
     acts = []
     codec = r.get("codec")
-    if r.get("problems") and any(p.startswith("extension") for p in r["problems"]) and codec == "aac":
+    if codec == "aac" and Path(r["file"]).suffix.lower() not in MP4_EXTS:
         acts.append("remux .m4a")
     if (r.get("head_silence") or 0) > HEAD_MAX:
         acts.append(f"début -{r['head_silence'] - HEAD_KEEP:.1f} s")
@@ -313,60 +331,143 @@ def plan_fix(r):
     return acts
 
 
-def copy_tags(src, dst):
+def measure(path):
+    """ce que plan_fix et fix_one ont besoin de savoir, lu dans le fichier tel qu'il est maintenant. La durée est celle
+    du son décodé : celle de ffprobe n'est qu'une estimation pour un MP3 sans en-tête VBR ou de l'AAC brut."""
+    pr = probe(path)
+    a = next((s for s in pr.get("streams", []) if s.get("codec_type") == "audio"), None)
+    if a is None:
+        raise RuntimeError("aucune piste audio lisible")
+    sr = int(a.get("sample_rate", 44100))
+    x, err = decode(path, sr)
+    if len(x) == 0:
+        raise RuntimeError("décodage vide" + (f" ({err.splitlines()[0]})" if err else ""))
+    head, tail = silences(x, sr)[3:]
+    return dict(file=Path(path).name, container=pr["format"]["format_name"], codec=a.get("codec_name"), sample_rate=sr,
+                bits=a.get("bits_per_raw_sample") or a.get("bits_per_sample"), duration=len(x) / sr,
+                head_silence=head, tail_silence=tail)
+
+
+def open_tags(path, container):
+    """le fichier vu par mutagen, d'après le conteneur que ffprobe a reconnu : l'extension peut être fausse"""
     import mutagen
+    from mutagen.id3 import ID3, ID3NoHeaderError
+    from mutagen.mp4 import MP4
+    if "mp4" in container.split(","):
+        return MP4(path)
+    if container in ("mp3", "aac"):   # flux brut : les tags sont un bloc ID3 posé devant
+        try:
+            return ID3(path)
+        except ID3NoHeaderError:
+            return ID3()
+    f = mutagen.File(path)
+    if f is None:
+        raise RuntimeError(f"tags illisibles ({container})")
+    return f
+
+
+def copy_tags(src, src_container, dst, dst_container):
+    """recopie tags et pochette. ffmpeg a déjà passé ce qu'il sait traduire (voir fix_one) ; ceci remet le reste."""
     from mutagen.flac import FLAC
     from mutagen.id3 import ID3
-    from mutagen.mp4 import MP4
-    s, d = src.suffix.lower(), dst.suffix.lower()
-    if s == ".flac" and d == ".flac":
-        a, b = FLAC(src), FLAC(dst)
-        b.delete(); b.clear_pictures()
-        for k, v in a.tags.items() if a.tags else []:
-            b[k] = v
+    from mutagen.mp4 import MP4, MP4Cover
+    a, b = open_tags(src, src_container), open_tags(dst, dst_container)
+    if isinstance(a, ID3):
+        if isinstance(b, ID3):
+            if a:
+                a.save(dst, v2_version=3)
+        elif isinstance(b, MP4):   # AAC brut qui était dans un .mp3 : ffmpeg a traduit les textes, pas la pochette
+            pics = [p for p in a.getall("APIC") if p.mime in ("image/jpeg", "image/jpg", "image/png")]
+            if pics:
+                kind = MP4Cover.FORMAT_PNG if pics[0].mime == "image/png" else MP4Cover.FORMAT_JPEG
+                b["covr"] = [MP4Cover(pics[0].data, kind)]
+                b.save()
+        else:
+            raise RuntimeError(f"tags {src_container} → {dst_container} : pas prévu")
+        return
+    if type(a) is not type(b):
+        raise RuntimeError(f"tags {src_container} → {dst_container} : pas prévu")
+    if isinstance(a, FLAC):
+        b.delete()
+        b.clear_pictures()
         for p in a.pictures:
             b.add_picture(p)
-        b.save()
-    elif s == ".mp3" and d == ".mp3":
+    if a.tags:
+        if b.tags is None:
+            b.add_tags()
+        if isinstance(a.tags, ID3):   # WAV, AIFF
+            for f in a.tags.values():
+                b.tags.add(f)
+        else:
+            for k in set(a.tags.keys()):
+                b[k] = a[k]
+    b.save()
+
+
+def keep_original(path, backup):
+    """copie le fichier dans backup sans jamais y écraser autre chose ; une copie identique déjà là suffit"""
+    backup.mkdir(parents=True, exist_ok=True)
+    n = 1
+    while True:
+        dst = backup / (path.name if n == 1 else f"{path.stem} ({n}){path.suffix}")
         try:
-            ID3(src).save(dst, v2_version=3)
-        except mutagen.id3.ID3NoHeaderError:
-            pass
-    elif d in (".m4a", ".mp4"):
-        if s in (".m4a", ".mp4"):
-            a, b = MP4(src), MP4(dst)
-            for k, v in (a.tags or {}).items():
-                b[k] = v
-            b.save()
-        else:  # AAC qui était dans un .mp3 : tags ID3 → MP4
-            ea, b = mutagen.File(src, easy=True) or {}, MP4(dst)
-            for k, atom in (("title", "\xa9nam"), ("artist", "\xa9ART"), ("album", "\xa9alb"), ("date", "\xa9day")):
-                if ea.get(k):
-                    b[atom] = ea[k][0]
-            b.save()
+            f = open(dst, "xb")
+        except FileExistsError:
+            if filecmp.cmp(path, dst, shallow=False):
+                return dst
+            n += 1
+            continue
+        with f, open(path, "rb") as g:
+            shutil.copyfileobj(g, f)
+        shutil.copystat(path, dst)
+        return dst
 
 
-def fix_one(path, r, backup, apply):
+def put_in_place(tmp, path, out):
+    """met tmp à la place de path, sous le nom out, d'un seul coup : une coupure laisse l'ancien fichier ou le nouveau"""
+    staged = path.with_name(f".{path.name}.sco-mix-tmp")   # même disque ; nom caché, que Music Assistant ne lit pas
+    reserved = False
+    try:
+        shutil.copyfile(tmp, staged)
+        if out != path:
+            open(out, "x").close()   # échoue si le nom est pris, même par un autre fichier de ce même nettoyage
+            reserved = True
+        os.replace(staged, out)
+        reserved = False
+        if out != path:
+            path.unlink()
+    finally:
+        staged.unlink(missing_ok=True)
+        if reserved:
+            out.unlink()
+
+
+def fix_one(path, backup, apply):
+    """corrige un fichier d'après ce qu'il contient maintenant, pas d'après le rapport ; lève une erreur, sans y avoir
+    touché, si ce n'est pas possible sans risque"""
     path = Path(path)
+    r = measure(path)
     acts = plan_fix(r)
+    remux = "remux .m4a" in acts
+    out = path.with_suffix(".m4a") if remux else path
+    if remux and out.exists():
+        raise RuntimeError(f"{out.name} existe déjà, à départager à la main")
     if not acts or not apply:
-        return path.name, acts, None
-    sr0 = r.get("sample_rate") or 44100
-    dur = r["duration"]
-    start = max(0.0, r["head_silence"] - HEAD_KEEP) if r.get("head_silence", 0) > HEAD_MAX else 0.0
-    end = dur - (r["tail_silence"] - TAIL_KEEP) if r.get("tail_silence", 0) > TAIL_MAX else None
-    codec = r["codec"]
-    newext = ".m4a" if codec == "aac" else path.suffix.lower()
-    out = path.with_suffix(newext)
+        return acts, out.name
+    sr0, codec, container = r["sample_rate"], r["codec"], r["container"]
+    head, tail = r["head_silence"] or 0.0, r["tail_silence"] or 0.0
+    start = head - HEAD_KEEP if head > HEAD_MAX else 0.0
+    end = r["duration"] - (tail - TAIL_KEEP) if tail > TAIL_MAX else None
     with tempfile.TemporaryDirectory() as td:
-        tmp = Path(td) / ("x" + newext)
+        tmp = Path(td) / ("x" + out.suffix)
         cmd = ["ffmpeg", "-v", "error", "-y"]
         if start:
             cmd += ["-ss", f"{start:.3f}"]
         cmd += ["-i", str(path)]
         if end:
             cmd += ["-t", f"{end - start:.3f}"]
-        cmd += ["-map", "0:a:0", "-map_metadata", "-1"]
+        # WAV et AIFF ont des tags que mutagen ne lit pas (LIST INFO…), et ffmpeg sait traduire ID3 → MP4
+        cmd += ["-map", "0:a:0", "-map_metadata", "0" if container in ("wav", "aiff", "aac", "mp3") else "-1"]
         if codec == "flac":
             cmd += ["-c:a", "flac"]
             if sr0 > 48000:
@@ -375,15 +476,20 @@ def fix_one(path, r, backup, apply):
                 cmd += ["-sample_fmt", "s32"]
         else:
             cmd += ["-c:a", "copy"]
-        cmd += [str(tmp)]
-        subprocess.run(cmd, check=True)
-        copy_tags(path, tmp)
-        backup.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, backup / path.name)
-        if out != path:
-            path.unlink()
-        shutil.move(tmp, out)
-    return path.name, acts, out.name
+        p = subprocess.run(cmd + [str(tmp)], capture_output=True, text=True, errors="replace")
+        if p.returncode:
+            raise RuntimeError("ffmpeg : " + (p.stderr.strip().splitlines() or ["échec"])[0])
+        copy_tags(path, container, tmp, probe(tmp)["format"]["format_name"])
+        new = measure(tmp)
+        sound = lambda m: m["duration"] - (m["head_silence"] or 0) - (m["tail_silence"] or 0)
+        if abs(sound(new) - sound(r)) > SOUND_TOL:
+            raise RuntimeError(f"le son passerait de {sound(r):.1f} à {sound(new):.1f} s")
+        keep_original(path, backup)
+        try:
+            put_in_place(tmp, path, out)
+        except FileExistsError:
+            raise RuntimeError(f"{out.name} existe déjà, à départager à la main") from None
+    return acts, out.name
 
 
 def main(argv):
@@ -395,6 +501,9 @@ def main(argv):
     jobs = int(opt("--jobs", 6))
     out = Path(opt("--out", Path("out/tracks") / (folder.name + ".csv")))
     rep = opt("--report")
+    backup = Path(opt("--backup", folder.parent / f"{folder.name} (originaux avant nettoyage)")).expanduser()
+    if cmd == "clean" and backup.exists() and backup.samefile(folder):
+        sys.exit("--backup doit être un autre dossier que celui de la musique")
     if rep:   # repartir d'un audit déjà fait (son .json) au lieu de tout redécoder
         res = json.load(open(Path(rep).with_suffix(".json")))
         res = [r for r in res if (folder / r["file"]).exists()]
@@ -409,23 +518,33 @@ def main(argv):
     if cmd == "audit":
         return
     apply = "--apply" in argv
-    backup = Path(opt("--backup", folder.parent / f"{folder.name} (originaux avant nettoyage)")).expanduser()
     todo = [(folder / r["file"], r) for r in res if plan_fix(r)]
     print(f"\n{len(todo)} fichiers à corriger" + ("" if apply else " (simulation : ajouter --apply)"))
-    done = []
+    done, failed = [], []
     with cf.ProcessPoolExecutor(jobs) as ex:
-        futs = [ex.submit(fix_one, p, r, backup, apply) for p, r in todo]
+        futs = {ex.submit(fix_one, p, backup, apply): p.name for p, _ in todo}
         for f in cf.as_completed(futs):
-            name, acts, new = f.result()
-            done.append((name, acts, new))
-            print(f"  {name[:70]:70} {', '.join(acts)}" + (f"  → {new}" if new and new != name else ""), flush=True)
+            name = futs[f]
+            try:
+                acts, new = f.result()
+            except Exception as e:
+                failed.append(name)
+                print(f"  {name[:70]:70} LAISSÉ TEL QUEL : {e}", flush=True)
+                continue
+            if acts:
+                done.append((name, new))
+            print(f"  {name[:70]:70} {', '.join(acts) or 'rien à faire, a changé depuis le rapport'}"
+                  + (f"  → {new}" if new != name else ""), flush=True)
     if apply and done:
         print(f"\noriginaux copiés dans : {backup}")
         with cf.ProcessPoolExecutor(jobs) as ex:
-            res2 = list(ex.map(audit_one, [folder / (new or name) for name, _, new in done]))
+            res2 = list(ex.map(audit_one, [folder / new for _, new in done]))
         left = [(r["file"], [p for p in r["problems"] if "silence au" in p or "échantillonnage" in p or "extension" in p]) for r in res2]
         left = [x for x in left if x[1]]
         print("contrôle après correction :", "rien à redire" if not left else left)
+    if failed:
+        print(f"\n{len(failed)} fichier(s) laissé(s) tel(s) quel(s) : " + ", ".join(sorted(failed)))
+        sys.exit(1)
 
 
 if __name__ == "__main__":
