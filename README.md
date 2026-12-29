@@ -307,7 +307,10 @@ canal muet. `sco-mix tracks audit <dossier>` décode chaque fichier en entier et
 silence de fin ramené à 1 s et de début à 0,3 s, plus de 48 kHz rééchantillonné en 44,1 kHz, AAC mal
 nommé remuxé en `.m4a`. Rien n'est réencodé avec perte : un FLAC reste un FLAC, un MP3 ou un AAC est coupé à
 la trame près. Tags et pochette sont recopiés, et chaque original est d'abord copié dans
-`<dossier> (originaux avant nettoyage)` (ou `--backup`). Le reste (écrêtage, faux sans-perte, doublons) se
+`<dossier> (originaux avant nettoyage)` (ou `--backup`), sans jamais y écraser une autre version. Les silences
+sont mesurés de nouveau juste avant de couper : relancer avec le même `--report` ne coupe pas deux fois. Un fichier
+qu'on ne peut pas corriger sans risque (un `.m4a` du même nom existe déjà, du son serait perdu, ffmpeg échoue) reste
+tel quel et est listé à la fin ; les autres sont traités. Le reste (écrêtage, faux sans-perte, doublons) se
 règle à la main, en retrouvant une meilleure source.
 
 Le volume n'est pas modifié dans les fichiers : Music Assistant normalise déjà chaque morceau à la lecture
