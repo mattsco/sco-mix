@@ -18,9 +18,11 @@ Le réseau ci-dessous reprend `music_assistant/providers/smart_fades/resources/s
 (skey.pt, 750 Ko) sont téléchargés au premier lancement depuis le tag 2.10.15 de Music Assistant :
 ce sont exactement ceux du Smart Fades installé.
 
-Sortie : data/keys.parquet. Reprend là où il s'est arrêté.
+Sortie : data/keys.parquet. Reprend là où il s'est arrêté, et refait les morceaux dont le fichier
+a changé (voir cache.py).
 """
 import math
+import shutil
 import sys
 import urllib.request
 import warnings
@@ -28,6 +30,7 @@ import warnings
 import numpy as np
 import pandas as pd
 
+from . import cache
 from .common import DATA, ROOT, list_tracks, load_windows, read_tags
 from .features import CAMELOT_MAJ, CAMELOT_MIN, NOTES
 
@@ -117,7 +120,8 @@ def _skey_modules():
 def load_skey():
     if not SKEY_PT.exists():
         SKEY_PT.parent.mkdir(exist_ok=True)
-        urllib.request.urlretrieve(SKEY_URL, SKEY_PT)
+        with urllib.request.urlopen(SKEY_URL) as r:
+            cache.write_atomic(SKEY_PT, lambda f: shutil.copyfileobj(r, f))
     torch, VQT, ChromaNet = _skey_modules()
     stone = torch.load(SKEY_PT, map_location="cpu", weights_only=False)["stone"]
     vqt = VQT(fmin=27.5, n_bins=99, bins_per_octave=12, verbose=False)
@@ -147,21 +151,23 @@ def edma(y):
 
 def analyse(path, predict):
     warnings.filterwarnings("ignore")
+    stamp = cache.stamp(path)
     duration = read_tags(path)["duration"]
     p = predict(load_windows(path, SR, duration))
     k = int(p.argmax())
     e_cam, e_strength = edma(np.concatenate(load_windows(path, SR_EDMA, duration)).astype(np.float32))
     return {"file": path.name, "skey": SKEY_KEYS[k], "skey_camelot": SKEY_CAMELOT[k], "skey_p": float(p[k]),
             **{f"skey_p{i}": float(v) for i, v in enumerate(p)},
-            "edma_camelot": e_cam, "edma_strength": e_strength}
+            "edma_camelot": e_cam, "edma_strength": e_strength, **dict(zip(cache.STAMP, stamp))}
 
 
 def main(limit: int | None = None):
     out = DATA / "keys.parquet"
-    done = pd.read_parquet(out) if out.exists() else pd.DataFrame()
-    seen = set(done["file"]) if len(done) else set()
-    todo = [p for p in list_tracks() if p.name not in seen][:limit]
-    print(f"{len(seen)} déjà faits, {len(todo)} à analyser (S-KEY + EDMA)", flush=True)
+    done, todo, changed = cache.open_table(out, list_tracks())
+    todo = todo[:limit]
+    print(cache.summary(len(done), todo, changed, "analyser (S-KEY + EDMA)"), flush=True)
+    if "file" in done:
+        cache.write_parquet(out, done)   # empreintes à jour, et plus de ligne périmée même si la suite échoue
     if not todo:
         return
     predict = load_skey()
@@ -173,7 +179,7 @@ def main(limit: int | None = None):
             print("ERREUR", path.name, repr(e), flush=True)
         if i % 50 == 0 or i == len(todo):
             print(f"  {i}/{len(todo)}", flush=True)
-            pd.concat([done, pd.DataFrame(rows)], ignore_index=True).to_parquet(out)
+            cache.write_parquet(out, pd.concat([done, pd.DataFrame(rows)], ignore_index=True))
     print(f"→ {out} : {len(done) + len(rows)} morceaux")
 
 

@@ -13,9 +13,10 @@ un pas de 62, comme `TensorflowPredictEffnetDiscogs`.
 Modèle : models/discogs-effnet-bsdynamic-1.onnx et .json, depuis
 https://essentia.upf.edu/models/feature-extractors/discogs-effnet/
 
-Sortie : data/effnet.npz (files, emb) et data/effnet_styles.parquet.
+Sortie : data/effnet.npz (files, stamps, emb, act) et data/effnet_styles.parquet.
 """
 import json
+import shutil
 import sys
 import urllib.request
 
@@ -25,6 +26,7 @@ import onnxruntime as ort
 import essentia
 import essentia.standard as es
 
+from . import cache
 from .common import DATA, ROOT, list_tracks, read_tags, load_windows
 
 MODEL_URL = "https://essentia.upf.edu/models/feature-extractors/discogs-effnet/"
@@ -39,7 +41,8 @@ def fetch_model():
     for ext in (".onnx", ".json"):
         p = MODEL.with_suffix(ext)
         if not p.exists():
-            urllib.request.urlretrieve(MODEL_URL + p.name, p)
+            with urllib.request.urlopen(MODEL_URL + p.name) as r:
+                cache.write_atomic(p, lambda f: shutil.copyfileobj(r, f))
 
 
 def melbands(y: np.ndarray) -> np.ndarray:
@@ -66,26 +69,25 @@ def main(limit: int | None = None):
     out_names = [o.name for o in sess.get_outputs()]  # activations (400), embeddings (1280)
 
     out = DATA / "effnet.npz"
-    if out.exists():
-        z = np.load(out, allow_pickle=True)
-        files, embs, acts = list(z["files"]), list(z["emb"]), list(z["act"])
-    else:
-        files, embs, acts = [], [], []
-    seen = set(files)
-    todo = [p for p in list_tracks() if p.name not in seen][:limit]
-    print(f"{len(seen)} déjà faits, {len(todo)} à encoder", flush=True)
+    data, todo, changed = cache.open_npz(out, list_tracks(), ("emb", "act"))
+    files, stamps, embs, acts = data["files"], data["stamps"], data["emb"], data["act"]
+    todo = todo[:limit]
+    print(cache.summary(len(files), todo, changed, "encoder"), flush=True)
 
     def save():
-        np.savez(out, files=np.array(files), emb=np.stack(embs), act=np.stack(acts))
+        if files:
+            cache.write_npz(out, files=np.array(files), stamps=np.array(stamps), emb=np.stack(embs), act=np.stack(acts))
 
     for i, path in enumerate(todo, 1):
         try:
+            stamp = cache.stamp(path)
             windows = load_windows(path, SR, read_tags(path)["duration"])
             x = np.concatenate([patches(melbands(w)) for w in windows])
             if not len(x):
                 raise ValueError("morceau trop court")
             act, emb = sess.run(out_names, {in_name: x})
             files.append(path.name)
+            stamps.append(stamp)
             embs.append(emb.mean(0))
             acts.append(act.mean(0))
         except Exception as ex:
@@ -95,9 +97,11 @@ def main(limit: int | None = None):
             save()
 
     save()
+    if not files:
+        raise SystemExit("Discogs-EffNet : aucun morceau encodé.")
     st = pd.DataFrame(np.stack(acts), columns=styles)
     st.insert(0, "file", files)
-    st.to_parquet(DATA / "effnet_styles.parquet")
+    cache.write_parquet(DATA / "effnet_styles.parquet", st)
     print(f"→ {out} : {np.stack(embs).shape}")
 
 

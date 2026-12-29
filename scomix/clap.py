@@ -5,7 +5,7 @@ sert à la carte, et la similarité avec des phrases (« a deep house track », 
 track »…) donne des étiquettes de genre / humeur sans entraînement, pour nommer les
 clusters.
 
-Sortie : data/clap.npz (file, emb) et data/clap_tags.parquet.
+Sortie : data/clap.npz (files, stamps, emb) et data/clap_tags.parquet.
 """
 import sys
 import warnings
@@ -15,6 +15,7 @@ import pandas as pd
 import torch
 from transformers import ClapModel, ClapProcessor
 
+from . import cache
 from .common import DATA, list_tracks, read_tags, load_windows
 
 MODEL = "laion/larger_clap_music"
@@ -58,14 +59,18 @@ def main(limit: int | None = None):
         text_emb = torch.nn.functional.normalize(as_tensor(model.get_text_features(**t)), dim=-1)
 
     out = DATA / "clap.npz"
-    prev = dict(np.load(out, allow_pickle=True)) if out.exists() else {"files": np.array([]), "emb": np.zeros((0, 512))}
-    seen = set(prev["files"].tolist())
-    todo = [p for p in list_tracks() if p.name not in seen][:limit]
-    print(f"{len(seen)} déjà faits, {len(todo)} à encoder sur {device}", flush=True)
+    data, todo, changed = cache.open_npz(out, list_tracks(), ("emb",))
+    files, stamps, embs = data["files"], data["stamps"], data["emb"]
+    todo = todo[:limit]
+    print(cache.summary(len(files), todo, changed, f"encoder sur {device}"), flush=True)
 
-    files, embs = list(prev["files"]), list(prev["emb"])
+    def save():
+        if files:
+            cache.write_npz(out, files=np.array(files), stamps=np.array(stamps), emb=np.stack(embs))
+
     for i, path in enumerate(todo, 1):
         try:
+            stamp = cache.stamp(path)
             windows = load_windows(path, SR, read_tags(path)["duration"])
             chunks = [w[s:s + CHUNK] for w in windows for s in range(0, max(1, len(w) - CHUNK // 2), CHUNK)]
             chunks = [c for c in chunks if len(c) > SR * 3]
@@ -74,19 +79,22 @@ def main(limit: int | None = None):
                 e = torch.nn.functional.normalize(as_tensor(model.get_audio_features(**a)), dim=-1)
             emb = torch.nn.functional.normalize(e.mean(0), dim=-1)
             files.append(path.name)
+            stamps.append(stamp)
             embs.append(emb.cpu().numpy())
         except Exception as ex:
             print("ERREUR", path.name, repr(ex), flush=True)
         if i % 25 == 0 or i == len(todo):
             print(f"  {i}/{len(todo)}", flush=True)
-            np.savez(out, files=np.array(files), emb=np.stack(embs))
+            save()
 
+    save()
+    if not files:
+        raise SystemExit("CLAP : aucun morceau encodé.")
     emb = np.stack(embs)
-    np.savez(out, files=np.array(files), emb=emb)
     sims = emb @ text_emb.cpu().numpy().T
     tags = pd.DataFrame(sims, columns=[f"{k}:{n}" for k, n, _ in PROMPTS])
     tags.insert(0, "file", files)
-    tags.to_parquet(DATA / "clap_tags.parquet")
+    cache.write_parquet(DATA / "clap_tags.parquet", tags)
     print(f"→ {out} : {emb.shape}")
 
 

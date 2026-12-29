@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from . import cache
 from .common import PL
 from .config import CFG
 from .ma import MusicAssistant
@@ -46,7 +47,7 @@ def main(argv=None):
         })
     df = pd.DataFrame(rows)
     PL.mkdir(parents=True, exist_ok=True)
-    df.to_parquet(PL / "tracks.parquet")
+    cache.write_parquet(PL / "tracks.parquet", df)
     dup = df["file"][df["file"].duplicated() & (df["file"] != "")]
     missing = (df["local_path"] == "").sum()
     print(f"« {pl['name']} » : {len(df)} morceaux, {len(df) - missing} retrouvés sous {CFG.audio_root}")

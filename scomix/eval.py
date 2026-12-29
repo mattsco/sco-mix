@@ -134,6 +134,7 @@ def main(argv=None):
     df = load()
     if "skey_camelot" not in df:
         raise SystemExit("tonalités S-KEY / EDMA absentes : lance d'abord `sco-mix analyze` (même -p).")
+    df = df[df["skey"].notna()].reset_index(drop=True)   # on mesure S-KEY et EDMA : sans eux, rien à mesurer
     df["family"] = families(df)
     n = len(df)
     print(f"{n} morceaux ; familles : {', '.join(f'{s} {v}' for s, v in df['family'].value_counts().head(6).items())}")
