@@ -30,6 +30,21 @@ canvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; display: b
 #count.lift b { font-size: 30px; letter-spacing: .5em; text-transform: uppercase; animation: lift 2.6s ease forwards; }
 @keyframes tick { from { transform: scale(1.35); opacity: .2; } to { transform: scale(1); opacity: 1; } }
 @keyframes lift { 0% { transform: translateY(0); opacity: 1; letter-spacing: .5em; } 100% { transform: translateY(-26px); opacity: 0; letter-spacing: .9em; } }
+/* noms posés dans l'espace : les styles au cœur de leur nébuleuse, le morceau suivant près de son astre */
+#labels { position: fixed; top: 0; left: 0; right: 0; bottom: 0; overflow: hidden; pointer-events: none; }
+#labels div { position: absolute; left: 0; top: 0; white-space: nowrap; opacity: 0; transition: opacity .9s ease; will-change: transform, opacity;
+  text-shadow: 0 0 10px rgba(3,6,12,.95), 0 0 3px rgba(3,6,12,.95); }
+#labels .style { font-size: 13px; letter-spacing: .3em; text-transform: uppercase; }
+#labels .next { font-size: 14px; letter-spacing: .05em; color: rgba(240,245,255,.92); max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+#labels .next small { display: block; font-size: 10px; letter-spacing: .3em; text-transform: uppercase; color: rgba(205,220,240,.66); }
+/* écran étroit (téléphone debout) : le titre prend la largeur, le décompte passe au-dessus */
+@media (max-width: 640px) {
+  #title { left: 22px; bottom: 26px; max-width: calc(100% - 44px); }
+  #title b { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  #count { bottom: 140px; }
+  #labels .style { font-size: 11px; }
+  #labels .next { max-width: 170px; }
+}
 #msg { position: fixed; top: 0; left: 0; right: 0; bottom: 0; display: none; align-items: center; justify-content: center; flex-direction: column;
   padding: 24px; text-align: center; color: #93a0b2; letter-spacing: .08em; text-transform: uppercase; font-size: 13px; }
 #msg a { color: #eef2f7; margin-top: 14px; border: 1px solid rgba(255,255,255,.25); padding: 8px 14px; border-radius: 4px; text-decoration: none; }
@@ -38,6 +53,7 @@ canvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; display: b
 </head>
 <body>
 <canvas id="gl" role="img" aria-label="Galaxie des morceaux : astres par style, nébuleuses, fil du grand cycle et voyage du mix en cours"></canvas>
+<div id="labels"></div>
 <div id="title"><small id="tk"></small><b id="tt"></b><span id="ta"></span></div>
 <div id="count"><small id="ck"></small><b id="cn"></b></div>
 <div id="msg"></div>
@@ -56,13 +72,13 @@ canvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; display: b
   var DEMO = param("demo", false), SIM_DUR = DEMO === true ? 150 : Math.max(20, +DEMO || 150);
   var QUALITY = Math.max(0.3, Math.min(1, +param("q", 1) || 1));     // échelle de rendu (0,6 pour un appareil faible)
   var FPS = Math.max(10, Math.min(60, +param("fps", 30) || 30));     // ~30 images/s, léger pour le Portal
-  var DEBUG = !!param("debug", false), WANT_TABLE = param("table", null), SHOW_TITLE = param("title", "1") !== "0";
+  var DEBUG = !!param("debug", false), WANT_TABLE = param("table", null), SHOW_TITLE = param("title", "1") !== "0", SHOW_LABELS = param("labels", "1") !== "0";
 
   // palette catégorielle validée (panel.html) : 7 styles dans l'ordre fixe, puis « Autres »
   var PALETTE = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#7a7264"];
   function rgb(hex) { var n = parseInt(hex.slice(1), 16); return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255]; }
   function lighten(c, f) { return [c[0] + (1 - c[0]) * f, c[1] + (1 - c[1]) * f, c[2] + (1 - c[2]) * f]; }
-  var COL = PALETTE.map(rgb), STAR = COL.map(function (c) { return lighten(c, 0.22); }), LIGHT = COL.map(function (c) { return lighten(c, 0.4); }), PALE = COL.map(function (c) { return lighten(c, 0.62); });
+  var COL = PALETTE.map(rgb), STAR = COL.map(function (c) { return lighten(c, 0.12); }), LIGHT = COL.map(function (c) { return lighten(c, 0.4); }), PALE = COL.map(function (c) { return lighten(c, 0.62); });
 
   function api(path) {
     return fetch("api/" + path).then(function (r) {
@@ -167,29 +183,31 @@ canvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; display: b
   var VS_STAR = [
     "attribute vec3 aPos; attribute vec3 aCol; attribute float aSeed;",
     "uniform mat4 uVP; uniform float uScale, uTime, uEnergy, uBright, uMaxPt, uR2; uniform vec3 uCur;",
-    "varying vec3 vCol; varying float vA;",
+    "varying vec3 vCol; varying float vA, vBig;",
     "void main(){",
     "  vec4 p = uVP*vec4(aPos,1.); gl_Position = p;",
     "  float d = max(p.w, 0.05); vec3 dc = aPos-uCur; float near = exp(-dot(dc,dc)/uR2);",
     "  float tw = 0.78+0.22*sin(uTime*(0.9+aSeed*2.3)+aSeed*40.);",
-    "  float sz = uScale*0.16*(1.+near*(0.5+1.4*uEnergy))/d;",
-    "  gl_PointSize = clamp(sz, 2., uMaxPt);",
+    "  float mag = 0.7+0.9*aSeed*aSeed;",
+    "  float sz = uScale*0.19*mag*(1.+near*(0.3+0.9*uEnergy))/d;",
+    "  gl_PointSize = clamp(sz, 2., uMaxPt); vBig = smoothstep(uMaxPt*0.18, uMaxPt*0.6, sz);",
     "  vA = tw*uBright*(0.55+0.9*near*(0.4+uEnergy))*min(1., sz/2.)*smoothstep(0.15, 0.9, d);",
     "  vCol = aCol;",
     "}"].join("\n");
   var FS_STAR = HEAD + [
-    "varying vec3 vCol; varying float vA;",
+    "varying vec3 vCol; varying float vA, vBig;",
     "void main(){",
     "  vec2 c = gl_PointCoord-0.5; float r2 = dot(c,c)*4.;",
-    "  float core = exp(-r2*22.), halo = exp(-r2*4.)*(1.-smoothstep(0.6,1.,r2));",
-    "  gl_FragColor = vec4((vCol*(halo*1.1+core*0.6)+vec3(core)*0.45)*vA, 1.);",
+    "  float edge = 1.-smoothstep(0.55,1.,r2), core = exp(-r2*mix(20.,70.,vBig)), halo = exp(-r2*mix(4.,7.,vBig))*edge;",
+    "  vec2 q = abs(c)*2.; float spike = (exp(-q.y*34.-q.x*4.)+exp(-q.x*34.-q.y*4.))*edge*vBig;",   // de près, un cœur net et une aigrette
+    "  gl_FragColor = vec4((vCol*(halo*mix(1.1,0.62,vBig)+core*0.6+spike*0.5)+vec3(core)*0.6)*vA, 1.);",
     "}"].join("\n");
   // ciel lointain : étoiles fixes à l'infini (rotation seule)
   var VS_SKY = [
-    "attribute vec3 aPos; attribute float aSeed; uniform mat4 uVP; uniform float uTime, uBright; varying float vA; varying float vB;",
+    "attribute vec3 aPos; attribute float aSeed; uniform mat4 uVP; uniform float uTime, uBright, uPx; varying float vA; varying float vB;",
     "void main(){",
     "  vec4 p = uVP*vec4(aPos,1.); gl_Position = p.xyww;",
-    "  float m = aSeed*aSeed*aSeed; gl_PointSize = 1.+2.4*m;",
+    "  float m = aSeed*aSeed*aSeed; gl_PointSize = (1.+2.4*m)*uPx;",
     "  vA = (0.18+0.75*m)*(0.75+0.25*sin(uTime*(0.5+aSeed*3.)+aSeed*70.))*uBright; vB = fract(aSeed*13.7);",
     "}"].join("\n");
   var FS_SKY = HEAD + "varying float vA; varying float vB; void main(){ vec2 c = gl_PointCoord-0.5; float g = exp(-dot(c,c)*14.);" +
@@ -211,9 +229,10 @@ canvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; display: b
     "  float r2 = dot(vUv,vUv), r = sqrt(r2); vec3 col;",
     "  if (vMode < 0.5) {",
     "    vec2 uv = vUv*0.42+vec2(vSeed, vSeed*1.7);",
-    "    float n = texture2D(uNoise, uv+uTime*vec2(0.0035,0.002)).r;",
-    "    float n2 = texture2D(uNoise, uv*2.3-uTime*vec2(0.003,-0.004)+0.37).r;",
-    "    float den = exp(-r2*3.2)*(1.-smoothstep(0.7,1.,r))*(0.18+2.2*n*n*n2);",
+    "    float n2 = texture2D(uNoise, uv*1.7-uTime*vec2(0.003,-0.004)+0.37).r;",
+    "    float n = texture2D(uNoise, uv+(n2-0.5)*0.22+uTime*vec2(0.0035,0.002)).r;",   // le bruit se tord lui-même : des volutes
+    "    float fil = 1.-abs(2.*n-1.); fil *= fil; fil *= fil;",
+    "    float den = exp(-r2*3.2)*(1.-smoothstep(0.7,1.,r))*(0.1+1.5*n*n*n2+0.75*fil*n2);",
     "    col = vCol.rgb*den*vCol.a*vFade;",
     "  } else if (vMode < 1.5) {",
     "    float g = (exp(-r2*14.)*0.8+0.3*exp(-r2*4.))*(1.-smoothstep(0.6,1.,r));",
@@ -242,7 +261,7 @@ canvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; display: b
     "  vec2 sa = pa.xy/pa.w*asp, sb = pb.xy/pb.w*asp, d = sb-sa; float L = length(d);",
     "  d = L > 1e-5 ? d/L : vec2(1.,0.);",
     "  vec4 p = mix(pa, pb, aES.x);",
-    "  float w = uW*clamp(3.2/p.w, 0.55, 2.6)*(aCol.a < 0. ? 1. : 1.6);",
+    "  float w = uW*clamp(3.2/p.w, 0.55, 1.9)*(aCol.a < 0. ? 1. : 1.6);",
     "  p.xy += vec2(-d.y, d.x)/asp*aES.y*w*2./uRes.y*p.w;",
     "  vFog = exp(-p.w/38.);",
     "  gl_Position = p;",
@@ -257,7 +276,7 @@ canvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; display: b
     "    float near = exp(-dd/4.);",
     "    float flow = pow(fract(vS*0.083*uDir - uTime*0.12), 10.);",
     "    float b = uBase + flow*uFlow + near*(0.45+1.1*uEnergy);",
-    "    gl_FragColor = vec4(uThread*(prof*0.45+core*0.8)*b*vFog, 1.);",
+    "    gl_FragColor = vec4(mix(uThread, vCol.rgb, 0.7)*(prof*0.45+core*0.8)*b*vFog, 1.);",
     "  } else {",
     "    float a = vCol.a;",
     "    if (vDash > 0.5) a *= smoothstep(0.35, 0.5, fract(vS-uTime*0.8))*(1.-smoothstep(0.85,1.,fract(vS-uTime*0.8)));",
@@ -350,8 +369,19 @@ canvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; display: b
   }
   function free(tg) { if (tg) { gl.deleteFramebuffer(tg.f); gl.deleteTexture(tg.t); } }
   var W = 0, H = 0, fbA = null, fbB = null, neb = null, scene = null;
+  // définition : celle de l'écran (2 au plus), un cran plus bas si l'appareil ne suit pas la cadence, retenu d'une
+  // visite à l'autre ; jamais sous 1 pixel CSS. ?dpr= la fixe
+  var DPR_FIXED = +param("dpr", 0) || 0, DPR_MAX = DPR_FIXED || 2, slowSecs = 0;
+  try { if (!DPR_FIXED) DPR_MAX = Math.max(1, Math.min(2, parseFloat(localStorage.getItem("scomix-galaxy-dpr")) || 2)); } catch (e) {}
+  function watchFps(fps) {
+    if (DPR_FIXED || Math.min(window.devicePixelRatio || 1, DPR_MAX) <= 1) return;
+    slowSecs = fps < FPS * 0.75 ? slowSecs + 1 : 0;
+    if (slowSecs < 4) return;
+    slowSecs = 0; DPR_MAX = Math.max(1, Math.min(window.devicePixelRatio, DPR_MAX) - 0.5);
+    try { localStorage.setItem("scomix-galaxy-dpr", String(DPR_MAX)); } catch (e) {}
+  }
   function resize() {
-    var dpr = Math.min(window.devicePixelRatio || 1, +param("dpr", 1) || 1);   // la rémanence est douce : 1 pixel CSS suffit
+    var dpr = Math.min(window.devicePixelRatio || 1, DPR_MAX);
     var w = Math.max(64, Math.round(window.innerWidth * dpr * QUALITY)), h = Math.max(64, Math.round(window.innerHeight * dpr * QUALITY));
     if (w === W && h === H) return;
     W = canvas.width = w; H = canvas.height = h;
@@ -416,6 +446,81 @@ canvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; display: b
     if (nebBuf) gl.deleteBuffer(nebBuf);
     if (nebIdx) gl.deleteBuffer(nebIdx);
     nebBuf = staticBuf(g.v); nebIdx = staticBuf(g.i, gl.ELEMENT_ARRAY_BUFFER); nebCount = g.count;
+    buildLabels();
+  }
+  // noms des styles : au cœur de chacun, là où ses astres sont le plus serrés (« Autres » n'est pas un lieu)
+  var labels = [], nextLabel = null;
+  function buildLabels() {
+    var box = $("labels"); box.innerHTML = ""; labels = []; nextLabel = null;
+    if (!SHOW_LABELS) return;
+    for (var k = 0; k < 7; k++) {
+      var mem = [], best = -1, bestD = Infinity, i, j;
+      for (i = 0; i < N; i++) if (KS[i] === k) mem.push(i);
+      if (!mem.length || !table.view.styles[k]) continue;
+      var kth = Math.min(mem.length - 1, Math.max(3, Math.round(mem.length * 0.15)));
+      for (i = 0; i < mem.length; i++) {
+        var pi = pos(mem[i]), ds = [];
+        for (j = 0; j < mem.length; j++) ds.push(len(sub(pos(mem[j]), pi)));
+        ds.sort(function (x, y) { return x - y; });
+        if (ds[kth] < bestD) { bestD = ds[kth]; best = mem[i]; }
+      }
+      var c = PALE[k].map(function (x) { return Math.round(x * 255); });
+      labels.push(addLabel("style", table.view.styles[k], pos(best), k, "rgb(" + c.join(",") + ")"));
+    }
+    labels.sort(function (a, b) { return a.k - b.k; });   // le plus fréquent d'abord : il garde sa place
+    nextLabel = addLabel("next", "", [0, 0, 0], -1, ""); nextLabel.of = -1;
+  }
+  function addLabel(cls, text, p, k, color) {
+    var el = document.createElement("div"); el.className = cls; el.textContent = text; if (color) el.style.color = color;
+    $("labels").appendChild(el);
+    return { el: el, p: p, k: k, w: el.offsetWidth, h: el.offsetHeight, on: 0 };
+  }
+  // place les noms sur l'image ; ils s'effacent pendant le vol du mix, au bord, trop près, ou l'un sur l'autre
+  function placeLabels(VP, pb, mixInfo) {
+    if (!labels.length && !nextLabel) return;
+    var vw = window.innerWidth, vh = window.innerHeight, taken = [], fly = mixInfo && mixInfo.w > 0.02;
+    var tb = SHOW_TITLE && $("title").className ? $("title").getBoundingClientRect() : null;
+    if (tb) taken.push([tb.left, tb.top, tb.right, tb.bottom]);
+    function screen(p) {
+      var w = VP[3] * p[0] + VP[7] * p[1] + VP[11] * p[2] + VP[15]; if (w < 0.1) return null;
+      return [((VP[0] * p[0] + VP[4] * p[1] + VP[8] * p[2] + VP[12]) / w * 0.5 + 0.5) * vw,
+              (0.5 - (VP[1] * p[0] + VP[5] * p[1] + VP[9] * p[2] + VP[13]) / w * 0.5) * vh, w];
+    }
+    function free(r) { return !taken.some(function (t) { return r[0] < t[2] && r[2] > t[0] && r[1] < t[3] && r[3] > t[1]; }); }
+    function put(L, x, y, op, slots) {   // marge plus large pour apparaître que pour rester : pas de clignotement
+      var m = L.on > 0 ? 2 : 14, r = [x - m, y - m, x + L.w + m, y + L.h + m];
+      var ok = false, dy = 0, n = slots || 1, i, j;
+      for (j = 0; j < n && !ok && op > 0.03; j++) {   // place prise : au-dessus, puis au-dessous, en gardant la dernière qui allait
+        i = ((L.slot || 0) + j) % n; dy = i === 1 ? -56 : i === 2 ? 56 : 0;
+        r[1] = y + dy - m; r[3] = y + dy + L.h + m;
+        ok = r[0] > 0 && r[2] < vw && r[1] > 0 && r[3] < vh && free(r) && (j === 0 || L.on === 0);   // visible, il s'efface avant de changer de place
+        if (ok) L.slot = i;
+      }
+      if (ok) { taken.push(r); L.el.style.transform = "translate(" + x.toFixed(1) + "px," + (y + dy).toFixed(1) + "px)"; }
+      op = ok ? Math.round(op * 20) / 20 : 0;
+      if (op !== L.on) { L.on = op; L.el.style.opacity = op; }
+    }
+    if (pb) { var sc = screen(pos(pb.current)); if (sc) taken.push([sc[0] - 34, sc[1] - 34, sc[0] + 34, sc[1] + 34]); }
+    if (nextLabel) {
+      var nx = pb && pb.next != null && pb.next !== pb.current ? pb.next : -1, L = nextLabel;
+      if (nx !== L.of) {
+        L.of = nx; L.el.innerHTML = "";
+        if (nx >= 0) {
+          var sm = document.createElement("small"); sm.textContent = "ensuite"; L.el.appendChild(sm);
+          L.el.appendChild(document.createTextNode(table.view.title[nx] || "")); L.w = L.el.offsetWidth; L.h = L.el.offsetHeight;
+        }
+      }
+      var sn = nx >= 0 && !fly ? screen(pos(nx)) : null, cx = sc ? sc[0] : vw / 2, left = sn && sn[0] < cx;
+      if (sn && sc && Math.abs(sn[0] - sc[0]) < 60 && Math.abs(sn[1] - sc[1]) < 60) {   // collé au morceau en cours : le nom passe à côté du halo
+        put(L, left ? sc[0] - 54 - L.w : sc[0] + 54, sn[1] - L.h / 2, 1);
+      } else if (sn) put(L, left ? sn[0] - 20 - L.w : sn[0] + 20, sn[1] - L.h / 2, 1);
+      else put(L, 0, 0, 0);
+    }
+    labels.forEach(function (S) {
+      var s = fly ? null : screen(S.p);
+      if (!s) { put(S, 0, 0, 0); return; }
+      put(S, s[0] - S.w / 2, s[1] - S.h / 2, 0.9 * smooth(2.5, 6, s[2]) * (1 - 0.3 * smooth(18, 45, s[2])), 3);
+    });
   }
   function spriteGeometry(quads, mode) {
     var v = new Float32Array(quads.length * 4 * 12), ix = new Uint16Array(quads.length * 6), C = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
@@ -430,7 +535,7 @@ canvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; display: b
     }
     return { v: v, i: ix, count: quads.length * 6 };
   }
-  // segments de ruban : [a, b, sA, sB, couleur (a < 0 : fil du cycle), pointillé]
+  // segments de ruban : [a, b, sA, sB, couleur (a < 0 : fil du cycle), pointillé, couleur en b (sinon la même)]
   function ribbonGeometry(segs) {
     var v = new Float32Array(segs.length * 4 * 14), ix = new Uint16Array(segs.length * 6);
     var E = [[0, -1], [0, 1], [1, 1], [1, -1]];
@@ -440,7 +545,8 @@ canvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; display: b
         var o = (q * 4 + c) * 14;
         v[o] = S[0][0]; v[o + 1] = S[0][1]; v[o + 2] = S[0][2]; v[o + 3] = S[1][0]; v[o + 4] = S[1][1]; v[o + 5] = S[1][2];
         v[o + 6] = E[c][0]; v[o + 7] = E[c][1]; v[o + 8] = S[5] ? 1 : 0; v[o + 9] = E[c][0] ? S[3] : S[2];
-        v[o + 10] = S[4][0]; v[o + 11] = S[4][1]; v[o + 12] = S[4][2]; v[o + 13] = S[4][3];
+        var C = E[c][0] && S[6] ? S[6] : S[4];
+        v[o + 10] = C[0]; v[o + 11] = C[1]; v[o + 12] = C[2]; v[o + 13] = C[3];
       }
       ix[q * 6] = q * 4; ix[q * 6 + 1] = q * 4 + 1; ix[q * 6 + 2] = q * 4 + 2; ix[q * 6 + 3] = q * 4; ix[q * 6 + 4] = q * 4 + 2; ix[q * 6 + 5] = q * 4 + 3;
     }
@@ -454,16 +560,17 @@ canvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; display: b
     return r.length && r[0].length > 2 && r[0][0] === r[0][r[0].length - 1] ? 0 : null;
   }
   function buildCycle() {
-    var roads = table.roads || [], ti = tonightCycle(), segs = [], NONE = [0, 0, 0, -1], i;
+    var roads = table.roads || [], ti = tonightCycle(), segs = [], i;
+    function thread(j) { var c = LIGHT[KS[j]]; return [c[0], c[1], c[2], -1]; }   // a < 0 : fil du cycle
     cyclePos = new Int32Array(N); for (i = 0; i < N; i++) cyclePos[i] = -1;
     cycle = null; cycleN = 0;
     if (ti !== null && roads[ti] && roads[ti].length > 1) {
       var road = roads[ti]; cycle = road[0] === road[road.length - 1] ? road.slice(0, -1) : road.slice();
       cycleN = cycle.length;
-      for (i = 0; i < road.length - 1; i++) segs.push([pos(road[i]), pos(road[i + 1]), i, i + 1, NONE]);
+      for (i = 0; i < road.length - 1; i++) segs.push([pos(road[i]), pos(road[i + 1]), i, i + 1, thread(road[i]), false, thread(road[i + 1])]);
       for (i = 0; i < cycle.length; i++) if (cyclePos[cycle[i]] < 0) cyclePos[cycle[i]] = i;
     } else {   // ancienne table : des routes ouvertes, toutes en fil discret
-      roads.forEach(function (r) { for (var m = 0; m + 1 < r.length; m++) segs.push([pos(r[m]), pos(r[m + 1]), -999, -999, NONE]); });
+      roads.forEach(function (r) { for (var m = 0; m + 1 < r.length; m++) segs.push([pos(r[m]), pos(r[m + 1]), -999, -999, thread(r[m]), false, thread(r[m + 1])]); });
     }
     var g = ribbonGeometry(segs);
     if (cycleBuf) gl.deleteBuffer(cycleBuf);
@@ -612,11 +719,13 @@ canvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; display: b
     userZoom = Math.max(0.5, Math.min(6, z));
     try { localStorage.setItem("scomix-galaxy-zoom", String(userZoom)); } catch (e) {}
   }
+  var WIDE = 15;
   function cameraStep(pb, now, dt, tsec, mixInfo, prog) {
     var tgt, D;
     // près du morceau pendant le mix et à la fin, plan large au milieu : la galaxie entière se montre
-    if (pb) { tgt = pos(pb.current); var wide = Math.sin(Math.PI * Math.max(0, Math.min(1, prog))); D = 4.6 + 7.5 * wide * wide; }
+    if (pb) { tgt = pos(pb.current); var wide = Math.sin(Math.PI * Math.max(0, Math.min(1, prog))); D = 4.6 + WIDE * wide * wide; tgt = lerp3(tgt, center, 0.75 * wide * wide); }
     else { tgt = center; D = 23; }
+    D *= Math.min(1.7, Math.max(1, Math.pow(H / W, 0.8)));
     // orbite : son propre état (angle, élévation, distance), recalé sur la caméra réelle pendant le vaisseau
     // et quand le morceau change, pour repartir d'où elle est ; l'élévation et la distance respirent
     var key = pb ? pb.current : -1;
@@ -739,6 +848,7 @@ canvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; display: b
     var asp = W / H, proj = perspective(fov * Math.PI / 180, asp, 0.05, 200), cam = lookAt(ignite > 0 ? add(eye, scl([Math.sin(tsec * 47), Math.sin(tsec * 59 + 1), Math.sin(tsec * 53 + 2)], 0.012 * ignite * ignite * zoomShown)) : eye, look, [0, 1, 0]);   // les moteurs grondent
     var VP = mul(proj, cam.m), rot = new Float32Array(cam.m); rot[12] = rot[13] = rot[14] = 0;
     var VPsky = mul(proj, rot), pxScale = H / (2 * Math.tan(fov * Math.PI / 360));
+    placeLabels(VP, pb, mixInfo);
     var styleC = pb ? PALE[KS[cur]] : [0.8, 0.88, 1];
 
     // 1. la scène nette, additive
@@ -747,7 +857,7 @@ canvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; display: b
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
     var bright = 0.62 + 0.55 * energy;
     gl.useProgram(P.sky.p);
-    gl.uniformMatrix4fv(P.sky.u.uVP, false, VPsky); gl.uniform1f(P.sky.u.uTime, tsec); gl.uniform1f(P.sky.u.uBright, 0.55);
+    gl.uniformMatrix4fv(P.sky.u.uVP, false, VPsky); gl.uniform1f(P.sky.u.uTime, tsec); gl.uniform1f(P.sky.u.uBright, 0.7); gl.uniform1f(P.sky.u.uPx, Math.max(1, H / window.innerHeight));
     bindLayout(P.sky, skyBuf, [["aPos", 3], ["aSeed", 1]]); gl.drawArrays(gl.POINTS, 0, SKY_N); unbindLayout(P.sky);
 
     var curS = pb && cyclePos[cur] >= 0 ? cyclePos[cur] : -1e4;
@@ -769,7 +879,8 @@ canvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; display: b
         if (mixInfo && k === m - 1) break;
         if (tr[k - 1] === tr[k]) continue;
         var age = (k - (m - 14)) / 14;
-        segs.push([pos(tr[k - 1]), pos(tr[k]), 0, 0, [0.85, 0.9, 1, 0.12 + 0.3 * Math.max(0, age)], false]);
+        var ca = PALE[KS[tr[k - 1]]], cb = PALE[KS[tr[k]]], ta = 0.12 + 0.3 * Math.max(0, age);
+        segs.push([pos(tr[k - 1]), pos(tr[k]), 0, 0, [ca[0], ca[1], ca[2], ta], false, [cb[0], cb[1], cb[2], ta]]);
       }
       if (mixInfo) {
         var em = 0.75 + 0.7 * energy + 0.4 * kick;
@@ -814,7 +925,7 @@ canvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; display: b
 
     gl.useProgram(P.star.p);
     gl.uniformMatrix4fv(P.star.u.uVP, false, VP); gl.uniform1f(P.star.u.uScale, pxScale); gl.uniform1f(P.star.u.uTime, tsec);
-    gl.uniform1f(P.star.u.uEnergy, energy); gl.uniform1f(P.star.u.uBright, bright); gl.uniform1f(P.star.u.uMaxPt, Math.min(MAXPT, 48 * H / 800));
+    gl.uniform1f(P.star.u.uEnergy, energy); gl.uniform1f(P.star.u.uBright, bright); gl.uniform1f(P.star.u.uMaxPt, Math.min(MAXPT, 64 * H / 800));
     gl.uniform1f(P.star.u.uR2, 2.2 + 3 * energy);
     var cp = pb ? (mixInfo ? mixInfo.ship : pos(cur)) : [1e4, 1e4, 1e4];
     gl.uniform3f(P.star.u.uCur, cp[0], cp[1], cp[2]);
@@ -875,9 +986,11 @@ canvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; display: b
     // mesure
     workMs += performance.now() - w0; fpsFrames++;
     if (!fpsAt) fpsAt = now;
+    if (gap > 500) { fpsFrames = 0; workMs = 0; fpsAt = now; }   // retour d'un onglet caché : pas une lenteur
     if (now - fpsAt >= 1000) {
       galaxyStats.fps = Math.round(fpsFrames * 10000 / (now - fpsAt)) / 10; galaxyStats.ms = Math.round(workMs / fpsFrames * 10) / 10;
       galaxyStats.w = W; galaxyStats.h = H; fpsFrames = 0; workMs = 0; fpsAt = now;
+      watchFps(galaxyStats.fps);
       if (DEBUG) $("dbg").textContent = galaxyStats.fps + " i/s · " + galaxyStats.ms + " ms js · " + W + "×" + H + (galaxyStats.has3d ? " · 3D" : " · 2D+") +
         (pb ? " · mix " + Math.round(q * 100) + " %" : "");
     }
